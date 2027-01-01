@@ -1,7 +1,8 @@
 import * as THREE from 'three';
 
 interface Particle {
-  mesh: THREE.Mesh;
+  sprite: THREE.Sprite;
+  mat: THREE.SpriteMaterial;
   vx: number;
   vy: number;
   vz: number;
@@ -15,19 +16,26 @@ interface Particle {
 export class ParticleSystem {
   public readonly group = new THREE.Group();
   private readonly pool: Particle[] = [];
-  private readonly sharedGeo = new THREE.BoxGeometry(0.18, 0.18, 0.18);
+  private softTex: THREE.Texture | null = null;
+  private sparkTex: THREE.Texture | null = null;
   private readonly rainLines: THREE.LineSegments;
   private readonly rainPositions: Float32Array;
   private rainEnabled = false;
 
-  constructor(maxParticles = 140) {
+  constructor(maxParticles = 150) {
     for (let i = 0; i < maxParticles; i++) {
-      const mat = new THREE.MeshBasicMaterial({ color: 0xffffff });
-      const mesh = new THREE.Mesh(this.sharedGeo, mat);
-      mesh.visible = false;
-      this.group.add(mesh);
+      const mat = new THREE.SpriteMaterial({
+        color: 0xffffff,
+        transparent: true,
+        opacity: 0.85,
+        depthWrite: false,
+      });
+      const sprite = new THREE.Sprite(mat);
+      sprite.visible = false;
+      this.group.add(sprite);
       this.pool.push({
-        mesh,
+        sprite,
+        mat,
         vx: 0,
         vy: 0,
         vz: 0,
@@ -66,6 +74,15 @@ export class ParticleSystem {
     this.group.add(this.rainLines);
   }
 
+  attachTextures(softTex: THREE.Texture, sparkTex: THREE.Texture): void {
+    this.softTex = softTex;
+    this.sparkTex = sparkTex;
+    for (const p of this.pool) {
+      p.mat.map = softTex;
+      p.mat.needsUpdate = true;
+    }
+  }
+
   setRain(enabled: boolean): void {
     this.rainEnabled = enabled;
     this.rainLines.visible = enabled;
@@ -82,6 +99,13 @@ export class ParticleSystem {
     scale = 1,
     life = 0.48
   ): void {
+    const isSpark =
+      color === 0xffd166 ||
+      color === 0x22d3ee ||
+      color === 0x38bdf8 ||
+      color === 0xff7b00 ||
+      color === 0xfbbf24;
+    const tex = isSpark ? (this.sparkTex ?? this.softTex) : this.softTex;
     let spawned = 0;
     for (const p of this.pool) {
       if (p.life > 0) continue;
@@ -91,12 +115,19 @@ export class ParticleSystem {
       p.vy = Math.random() * speed * 0.9 + 1.5;
       p.vz = (Math.random() - 0.5) * speed;
       p.gravity = gravity;
-      p.spin = (Math.random() - 0.5) * 14;
-      p.scale0 = scale * (0.7 + Math.random() * 0.6);
-      p.mesh.position.set(x, y, z);
-      p.mesh.scale.setScalar(p.scale0);
-      (p.mesh.material as THREE.MeshBasicMaterial).color.setHex(color);
-      p.mesh.visible = true;
+      p.spin = (Math.random() - 0.5) * 10;
+      p.scale0 = scale * (isSpark ? 0.34 : 0.42) * (0.7 + Math.random() * 0.6);
+      p.sprite.position.set(x, y, z);
+      p.sprite.scale.set(p.scale0, p.scale0, 1);
+      p.mat.color.setHex(color);
+      p.mat.blending = isSpark ? THREE.AdditiveBlending : THREE.NormalBlending;
+      p.mat.opacity = isSpark ? 0.95 : 0.72;
+      if (tex && p.mat.map !== tex) {
+        p.mat.map = tex;
+        p.mat.needsUpdate = true;
+      }
+      p.mat.rotation = Math.random() * Math.PI * 2;
+      p.sprite.visible = true;
       spawned++;
       if (spawned >= count) break;
     }
@@ -114,17 +145,18 @@ export class ParticleSystem {
       if (p.life <= 0) continue;
       p.life -= dt;
       if (p.life <= 0) {
-        p.mesh.visible = false;
+        p.sprite.visible = false;
         continue;
       }
       p.vy += p.gravity * dt;
-      p.mesh.position.x += p.vx * dt;
-      p.mesh.position.y += p.vy * dt;
-      p.mesh.position.z += p.vz * dt;
-      p.mesh.rotation.x += p.spin * dt;
-      p.mesh.rotation.y += p.spin * dt;
-      const s = p.scale0 * (p.life / p.maxLife);
-      p.mesh.scale.setScalar(Math.max(0.01, s));
+      p.sprite.position.x += p.vx * dt;
+      p.sprite.position.y += p.vy * dt;
+      p.sprite.position.z += p.vz * dt;
+      p.mat.rotation += p.spin * dt;
+      const t = p.life / p.maxLife;
+      const s = p.scale0 * (p.mat.blending === THREE.AdditiveBlending ? t : 1.15 - t * 0.35);
+      p.sprite.scale.set(Math.max(0.01, s), Math.max(0.01, s), 1);
+      p.mat.opacity = t * 0.85;
     }
 
     if (this.rainEnabled) {
@@ -153,14 +185,13 @@ export class ParticleSystem {
   clear(): void {
     for (const p of this.pool) {
       p.life = 0;
-      p.mesh.visible = false;
+      p.sprite.visible = false;
     }
   }
 
   dispose(): void {
-    this.sharedGeo.dispose();
     for (const p of this.pool) {
-      (p.mesh.material as THREE.Material).dispose();
+      p.mat.dispose();
     }
     this.rainLines.geometry.dispose();
     (this.rainLines.material as THREE.Material).dispose();

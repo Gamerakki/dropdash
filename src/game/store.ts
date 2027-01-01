@@ -1,11 +1,22 @@
 import {
+  type CharacterId,
+  type CityId,
   type LevelCompleteResult,
   type SaveData,
   type SettingsData,
   type SkinId,
   type UpgradeKey,
 } from './types';
-import { getSkinById, getUpgradeCost, MAX_UPGRADE_LEVEL, UPGRADES } from './worlds';
+import {
+  CHARACTERS,
+  CITIES,
+  getCharacterById,
+  getCityById,
+  getSkinById,
+  getUpgradeCost,
+  MAX_UPGRADE_LEVEL,
+  UPGRADES,
+} from './worlds';
 
 export const SAVE_STORAGE_KEY = 'dropdash_save_v1';
 
@@ -23,6 +34,10 @@ export function createDefaultSave(): SaveData {
     },
     ownedSkins: ['classic'],
     equippedSkin: 'classic',
+    ownedCharacters: ['leo', 'maya'],
+    equippedCharacter: 'leo',
+    ownedCities: ['mumbai'],
+    equippedCity: 'mumbai',
     settings: {
       sfx: true,
       music: true,
@@ -69,6 +84,24 @@ export class SaveStore {
             ? (Array.from(new Set(['classic', ...parsed.ownedSkins])) as SkinId[])
             : ['classic'],
         equippedSkin: (parsed.equippedSkin as SkinId) || 'classic',
+        ownedCharacters:
+          Array.isArray(parsed.ownedCharacters) && parsed.ownedCharacters.length > 0
+            ? (Array.from(
+                new Set(['leo', 'maya', ...parsed.ownedCharacters.filter((id) => CHARACTERS.some((c) => c.id === id))])
+              ) as CharacterId[])
+            : ['leo', 'maya'],
+        equippedCharacter: CHARACTERS.some((c) => c.id === parsed.equippedCharacter)
+          ? (parsed.equippedCharacter as CharacterId)
+          : 'leo',
+        ownedCities:
+          Array.isArray(parsed.ownedCities) && parsed.ownedCities.length > 0
+            ? (Array.from(
+                new Set(['mumbai', ...parsed.ownedCities.filter((id) => CITIES.some((c) => c.id === id))])
+              ) as CityId[])
+            : ['mumbai'],
+        equippedCity: CITIES.some((c) => c.id === parsed.equippedCity)
+          ? (parsed.equippedCity as CityId)
+          : 'mumbai',
         settings: {
           sfx: parsed.settings?.sfx ?? def.settings.sfx,
           music: parsed.settings?.music ?? def.settings.music,
@@ -174,6 +207,46 @@ export class SaveStore {
     this.data.coins -= skin.cost;
     this.data.ownedSkins.push(skinId);
     this.data.equippedSkin = skinId;
+    this.persist();
+    return 'bought';
+  }
+
+  buyOrEquipCharacter(charId: CharacterId): 'equipped' | 'bought' | 'insufficient' {
+    if (this.data.ownedCharacters.includes(charId)) {
+      this.data.equippedCharacter = charId;
+      this.persist();
+      return 'equipped';
+    }
+    const ch = getCharacterById(charId);
+    if (this.data.coins < ch.cost) return 'insufficient';
+    this.data.coins -= ch.cost;
+    this.data.ownedCharacters.push(charId);
+    this.data.equippedCharacter = charId;
+    this.persist();
+    return 'bought';
+  }
+
+  isCityUnlocked(cityId: CityId): boolean {
+    if (this.data.settings.sandboxUnlockAll) return true;
+    if (this.data.ownedCities.includes(cityId)) return true;
+    const city = getCityById(cityId);
+    return this.data.highestUnlocked >= city.unlockLevel;
+  }
+
+  buyOrEquipCity(cityId: CityId): 'equipped' | 'bought' | 'insufficient' {
+    if (this.isCityUnlocked(cityId)) {
+      if (!this.data.settings.sandboxUnlockAll && !this.data.ownedCities.includes(cityId)) {
+        this.data.ownedCities.push(cityId);
+      }
+      this.data.equippedCity = cityId;
+      this.persist();
+      return 'equipped';
+    }
+    const city = getCityById(cityId);
+    if (this.data.coins < city.cost) return 'insufficient';
+    this.data.coins -= city.cost;
+    this.data.ownedCities.push(cityId);
+    this.data.equippedCity = cityId;
     this.persist();
     return 'bought';
   }

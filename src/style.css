@@ -29,6 +29,9 @@ body {
   font-family: 'SF Pro Rounded', 'Nunito', 'Segoe UI', system-ui, -apple-system, sans-serif;
   color: #fff;
   touch-action: none;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
 }
 
 #game-root {
@@ -255,13 +258,13 @@ body {
 
 .sub-cta-row {
   display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 10px;
+  grid-template-columns: 1fr 1fr 1fr;
+  gap: 8px;
 }
 
 .sub-cta {
-  padding: 13px 12px;
-  font-size: 14px;
+  padding: 13px 8px;
+  font-size: 12px;
   border-radius: 16px;
 }
 
@@ -279,7 +282,7 @@ body {
 }
 
 .sheet-overlay.transparent-top {
-  background: linear-gradient(180deg, rgba(9, 13, 26, 0.35) 0%, rgba(9, 13, 26, 0.15) 36%, rgba(9, 13, 26, 0.92) 48%, rgba(9, 13, 26, 0.98) 100%);
+  background: linear-gradient(180deg, rgba(9, 13, 26, 0.66) 0%, rgba(9, 13, 26, 0.22) 13%, rgba(9, 13, 26, 0.15) 36%, rgba(9, 13, 26, 0.92) 48%, rgba(9, 13, 26, 0.98) 100%);
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
   justify-content: space-between;
@@ -447,14 +450,154 @@ body {
 
 /* === Garage / Shop Bottom Sheet === */
 .shop-panel {
-  max-height: 55%;
+  max-height: 55vh;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
   overflow-y: auto;
   touch-action: pan-y;
   -webkit-overflow-scrolling: touch;
-  padding-top: 6px;
+  padding: 6px 0 8px;
+}
+
+.shop-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.shop-section-title {
+  font-size: 12px;
+  font-weight: 900;
+  letter-spacing: 1px;
+  opacity: 0.82;
+  text-transform: uppercase;
+}
+
+.gender-tabs {
+  display: inline-flex;
+  gap: 4px;
+  padding: 3px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+}
+
+.gender-tab {
+  border: none;
+  border-radius: 999px;
+  padding: 4px 10px;
+  font-size: 11px;
+  font-weight: 800;
+  font-family: inherit;
+  color: rgba(255, 255, 255, 0.78);
+  background: transparent;
+  cursor: pointer;
+}
+
+.gender-tab.active {
+  background: linear-gradient(135deg, #ff7b3d, #ff5a2a);
+  color: #fff;
+}
+
+.char-swatch {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.gender-badge {
+  font-size: 20px;
+  font-weight: 900;
+  color: #fff;
+  text-shadow: 0 2px 6px rgba(0, 0, 0, 0.45);
+}
+
+.char-role {
+  font-size: 9px;
+  font-weight: 700;
+  opacity: 0.72;
+  text-align: center;
+  margin-top: -4px;
+}
+
+/* === City Maps Selection Grid === */
+.city-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  padding: 2px 0 8px;
+}
+
+.city-card {
+  border-radius: 18px;
+  background: rgba(30, 41, 59, 0.94);
+  border: 2px solid rgba(255, 255, 255, 0.16);
+  overflow: hidden;
+  padding: 0;
+  text-align: left;
+  color: #fff;
+  font-family: inherit;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+}
+
+.city-card.equipped {
+  border-color: #fde047;
+  box-shadow: 0 0 18px rgba(253, 224, 71, 0.42);
+}
+
+.city-card.locked .city-banner {
+  filter: saturate(0.7) brightness(0.85);
+}
+
+.city-banner {
+  height: 62px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.city-icon {
+  font-size: 32px;
+  filter: drop-shadow(0 3px 6px rgba(0, 0, 0, 0.35));
+}
+
+.city-meta {
+  padding: 9px 10px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.city-name {
+  font-size: 15px;
+  font-weight: 900;
+}
+
+.city-sub {
+  font-size: 10px;
+  font-weight: 600;
+  color: rgba(226, 232, 240, 0.8);
+  line-height: 1.25;
+}
+
+.city-status {
+  margin-top: 4px;
+  font-size: 11px;
+  font-weight: 900;
+  color: #fb923c;
+}
+
+.city-status.active {
+  color: #fde047;
+}
+
+.city-status.ready {
+  color: #4ade80;
 }
 
 .skin-row {

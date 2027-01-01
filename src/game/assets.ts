@@ -6,7 +6,13 @@ import { applyCurvedWorld } from './shader';
 const MODEL_PATHS = {
   // Quaternius Universal Base Character + Universal Animation Library (CC0), built by scripts/build-courier.mjs
   courier_body: './models/courier/courier.glb',
+  courier_female: './models/courier/courier_female.glb',
   courier_hair: './models/courier/hair.glb',
+  courier_hair_parted: './models/courier/hair_parted.glb',
+  courier_hair_beard: './models/courier/hair_beard.glb',
+  courier_hair_buns: './models/courier/hair_buns.glb',
+  courier_hair_long: './models/courier/hair_long.glb',
+  courier_hair_buzzed_female: './models/courier/hair_buzzed_female.glb',
   courier_anims: './models/courier/anims.glb',
   char_husky: './models/characters/husky.glb',
 
@@ -19,6 +25,10 @@ const MODEL_PATHS = {
   veh_truck: './models/vehicles/truck.glb',
   veh_garbage_truck: './models/vehicles/garbage_truck.glb',
   veh_police: './models/vehicles/police.glb',
+  veh_sedan: './models/vehicles/sedan.glb',
+  veh_suv: './models/vehicles/suv.glb',
+  veh_hatchback: './models/vehicles/hatchback_sports.glb',
+  veh_ambulance: './models/vehicles/ambulance.glb',
   prop_cone: './models/props/cone.glb',
 
   // Sculpted Quaternius buildings
@@ -42,6 +52,37 @@ const MODEL_PATHS = {
   prop_neon_sign1: './models/props/neon_sign1.glb',
   prop_neon_sign2: './models/props/neon_sign2.glb',
   prop_ac_stacked: './models/props/ac_stacked.glb',
+
+  // Indian City Map models (Mumbai, Pune, Nashik, Nagpur — Quaternius CC0)
+  bldg_stack6: './models/buildings/bldg_stack6.glb',
+  bldg_4story: './models/buildings/bldg_4story.glb',
+  bldg_fort_gate: './models/buildings/bldg_fort_gate.glb',
+  bldg_temple: './models/buildings/bldg_temple.glb',
+  bldg_2story_round: './models/buildings/bldg_2story_round.glb',
+  bldg_monument: './models/buildings/bldg_monument.glb',
+  bldg_3story_balcony: './models/buildings/bldg_3story_balcony.glb',
+
+  prop_palm1: './models/props/palm1.glb',
+  prop_palm2: './models/props/palm2.glb',
+  prop_streetlight_double: './models/props/streetlight_double.glb',
+  prop_common_tree1: './models/props/common_tree1.glb',
+  prop_common_tree2: './models/props/common_tree2.glb',
+  prop_bench1: './models/props/bench1.glb',
+  prop_gazebo: './models/props/gazebo.glb',
+  prop_market_stall1: './models/props/market_stall1.glb',
+  prop_market_stall2: './models/props/market_stall2.glb',
+  prop_berry_bush: './models/props/berry_bush.glb',
+  prop_pine1: './models/props/pine1.glb',
+  prop_mountain_group: './models/props/mountain_group.glb',
+  prop_orange_tree: './models/props/orange_tree.glb',
+  prop_autumn_tree: './models/props/autumn_tree.glb',
+
+  // Street pedestrians (Quaternius Modular Men/Women, CC0)
+  ped_man_casual: './models/people/man_casual.glb',
+  ped_man_casual2: './models/people/man_casual2.glb',
+  ped_man_worker: './models/people/man_worker.glb',
+  ped_woman_casual: './models/people/woman_casual.glb',
+  ped_woman_worker: './models/people/woman_worker.glb',
 } as const;
 
 export type ModelKey = keyof typeof MODEL_PATHS;
@@ -181,9 +222,10 @@ export class AssetLibrary {
       uniform?: boolean;
       roughness?: number;
       metalness?: number;
+      clearcoat?: number;
     } = {}
   ): THREE.Group | null {
-    const cacheKey = `${key}_${opts.targetWidth ?? ''}_${opts.targetHeight ?? ''}_${opts.targetLength ?? ''}_${opts.rotateY ?? 0}_${opts.uniform ?? true}`;
+    const cacheKey = `${key}_${opts.targetWidth ?? ''}_${opts.targetHeight ?? ''}_${opts.targetLength ?? ''}_${opts.rotateY ?? 0}_${opts.uniform ?? true}_${opts.clearcoat ?? 0}`;
     let template = this.normalizedStatic.get(cacheKey);
 
     if (!template) {
@@ -192,7 +234,30 @@ export class AssetLibrary {
       const src = gltf.scene.clone(true);
       if (opts.rotateY) src.rotation.y = opts.rotateY;
       upgradeMaterials(src, opts.curved ?? true, opts.envIntensity ?? 1.15);
-      if (opts.roughness !== undefined || opts.metalness !== undefined) {
+      if (opts.clearcoat && opts.clearcoat > 0) {
+        src.traverse((o) => {
+          const mesh = o as THREE.Mesh;
+          if (!mesh.isMesh) return;
+          const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+          const upgraded = mats.map((orig) => {
+            const m = orig as THREE.MeshStandardMaterial;
+            if (!m || !m.isMeshStandardMaterial) return orig;
+            const pm = new THREE.MeshPhysicalMaterial({
+              color: m.color.clone(),
+              map: m.map,
+              normalMap: m.normalMap,
+              roughnessMap: m.roughnessMap,
+              roughness: opts.roughness ?? 0.3,
+              metalness: opts.metalness ?? 0.2,
+              clearcoat: opts.clearcoat,
+              clearcoatRoughness: 0.14,
+              envMapIntensity: opts.envIntensity ?? 1.55,
+            });
+            return (opts.curved ?? true) ? applyCurvedWorld(pm) : pm;
+          });
+          mesh.material = Array.isArray(mesh.material) ? upgraded : upgraded[0];
+        });
+      } else if (opts.roughness !== undefined || opts.metalness !== undefined) {
         src.traverse((o) => {
           const m = (o as THREE.Mesh).material as THREE.MeshStandardMaterial | undefined;
           if (!m || !m.isMeshStandardMaterial) return;

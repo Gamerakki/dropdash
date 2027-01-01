@@ -1,6 +1,6 @@
 // Builds the delivery-courier character assets from Quaternius CC0 packs:
 //   Universal Base Characters [Standard] (Superhero_Male) + Universal Animation Library 1 & 2 [Standard].
-// Output (public/models/courier): courier.glb, hair.glb, anims.glb, LICENSE.txt
+// Output (public/models/courier): courier.glb, courier_female.glb, hair*.glb, anims.glb, LICENSE.txt
 // Run once:  node scripts/build-courier.mjs   (downloads are cached in scripts/.cache/courier)
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -52,66 +52,85 @@ const bodyFiles = [
   'Superhero_Male_FullBody.gltf', 'Superhero_Male_FullBody.bin', 'T_Eye_Brown.png', 'T_Eye_Normal.png',
   'T_Hair_1_BaseColor.png', 'T_Hair_1_Normal.png', 'T_Superhero_Male_Dark.png',
   'T_Superhero_Male_Normal.png', 'T_Superhero_Male_Roughness.png',
+  'Superhero_Female_FullBody.gltf', 'Superhero_Female_FullBody.bin',
+  'T_Hair_2_BaseColor.png', 'T_Hair_2_Normal.png', 'T_Superhero_Female_Dark_BaseColor.png',
+  'T_Superhero_Female_Normal.png', 'T_Superhero_Female_Roughness.png',
 ];
 for (const f of bodyFiles) await download(`${BODY_DIR}/${f}`, path.join(CACHE, f));
-for (const f of ['Hair_Buzzed.gltf', 'Hair_Buzzed.bin']) await download(`${HAIR_DIR}/${f}`, path.join(CACHE, f));
+
+const hairPacks = [
+  ['Hair_Buzzed', 'hair.glb'],
+  ['Hair_SimpleParted', 'hair_parted.glb'],
+  ['Hair_Beard', 'hair_beard.glb'],
+  ['Hair_Buns', 'hair_buns.glb'],
+  ['Hair_Long', 'hair_long.glb'],
+  ['Hair_BuzzedFemale', 'hair_buzzed_female.glb'],
+];
+for (const [stem] of hairPacks) {
+  for (const ext of ['gltf', 'bin']) await download(`${HAIR_DIR}/${stem}.${ext}`, path.join(CACHE, `${stem}.${ext}`));
+}
 await download(UAL1, path.join(CACHE, 'ual1.glb'));
 await download(UAL2, path.join(CACHE, 'ual2.glb'));
 await download(`${BASE}/License_Standard.txt`, path.join(CACHE, 'License_Standard.txt'));
 
 // The body .gltf references some textures as *_png.png; provide those aliases.
-fs.copyFileSync(path.join(CACHE, 'T_Hair_1_Normal.png'), path.join(CACHE, 'T_Hair_1_Normal_png.png'));
-fs.copyFileSync(path.join(CACHE, 'T_Eye_Normal.png'), path.join(CACHE, 'T_Eye_Normal_png.png'));
-if (!fs.existsSync(path.join(CACHE, 'T_Hair_1_BaseColor_png.png'))) {
-  fs.copyFileSync(path.join(CACHE, 'T_Hair_1_BaseColor.png'), path.join(CACHE, 'T_Hair_1_BaseColor_png.png'));
+for (const base of ['T_Hair_1_Normal', 'T_Hair_2_Normal', 'T_Hair_1_BaseColor', 'T_Hair_2_BaseColor', 'T_Eye_Normal']) {
+  const src = path.join(CACHE, `${base}.png`);
+  const dst = path.join(CACHE, `${base}_png.png`);
+  if (fs.existsSync(src) && !fs.existsSync(dst)) fs.copyFileSync(src, dst);
 }
 
 const io = new NodeIO();
 const TMP = path.join(CACHE, 'tmp');
 fs.mkdirSync(TMP, { recursive: true });
 
-// ---- courier.glb (body + eyes + eyebrows, textures shrunk for mobile) ----
-{
-  const doc = await io.read(path.join(CACHE, 'Superhero_Male_FullBody.gltf'));
+// ---- courier.glb & courier_female.glb (body + eyes + eyebrows, textures shrunk for mobile) ----
+const buildBody = async (gltfName, outName) => {
+  const doc = await io.read(path.join(CACHE, gltfName));
   for (const tex of doc.getRoot().listTextures()) {
     const name = tex.getURI() || tex.getName();
-    const src = path.join(CACHE, path.basename(name).replace(/\.png$/i, '') + '.png');
-    const srcFile = fs.existsSync(src) ? src : path.join(CACHE, `${tex.getName().replace(/\.png$/i, '')}.png`);
-    if (!fs.existsSync(srcFile)) {
+    const clean = path.basename(name).replace(/\.png$/i, '').replace(/_png$/i, '');
+    const candidates = [
+      path.join(CACHE, path.basename(name).replace(/\.png$/i, '') + '.png'),
+      path.join(CACHE, `${clean}.png`),
+      path.join(CACHE, `${tex.getName().replace(/\.png$/i, '')}.png`),
+    ];
+    const srcFile = candidates.find((p) => fs.existsSync(p));
+    if (!srcFile) {
       console.warn('missing texture', name);
       continue;
     }
     const base = path.basename(srcFile, '.png');
     let buf;
-    let mime = 'image/jpeg';
     if (/Eye_Brown/.test(base)) {
       buf = resize(srcFile, path.join(TMP, `${base}.jpg`), 256);
     } else if (/Normal/.test(base) && /Superhero/.test(base)) {
       buf = resize(srcFile, path.join(TMP, `${base}.jpg`), 1024, 'jpeg', 92);
     } else if (/Superhero/.test(base)) {
       buf = resize(srcFile, path.join(TMP, `${base}.jpg`), 1024, 'jpeg', 90);
-    } else if (/Hair_1_BaseColor/.test(base)) {
+    } else if (/Hair_\d_BaseColor/.test(base)) {
       buf = resize(srcFile, path.join(TMP, `${base}.jpg`), 512);
     } else {
-      // tiny eye normal / hair normal: shrink hard (hair normal is 4 MB at full size)
       buf = resize(srcFile, path.join(TMP, `${base}.jpg`), 256, 'jpeg', 90);
     }
-    tex.setImage(new Uint8Array(buf)).setMimeType(mime).setURI('');
+    tex.setImage(new Uint8Array(buf)).setMimeType('image/jpeg').setURI('');
   }
-  await io.write(path.join(OUT, 'courier.glb'), doc);
-}
+  await io.write(path.join(OUT, outName), doc);
+};
+await buildBody('Superhero_Male_FullBody.gltf', 'courier.glb');
+await buildBody('Superhero_Female_FullBody.gltf', 'courier_female.glb');
 
-// ---- hair.glb ----
-{
-  const doc = await io.read(path.join(CACHE, 'Hair_Buzzed.gltf'));
+// ---- hair*.glb ----
+for (const [stem, outName] of hairPacks) {
+  const doc = await io.read(path.join(CACHE, `${stem}.gltf`));
   for (const tex of doc.getRoot().listTextures()) {
-    const base = (tex.getURI() || tex.getName()).replace(/\.png$/i, '');
-    const srcFile = path.join(CACHE, `${base}.png`);
+    const raw = (tex.getURI() || tex.getName()).replace(/\.png$/i, '').replace(/_png$/i, '');
+    const srcFile = path.join(CACHE, `${raw}.png`);
     if (!fs.existsSync(srcFile)) continue;
-    const small = /Normal/.test(base) ? 128 : 512;
-    tex.setImage(new Uint8Array(resize(srcFile, path.join(TMP, `hair_${base}.jpg`), small))).setMimeType('image/jpeg').setURI('');
+    const small = /Normal/.test(raw) ? 128 : 512;
+    tex.setImage(new Uint8Array(resize(srcFile, path.join(TMP, `hair_${raw}.jpg`), small))).setMimeType('image/jpeg').setURI('');
   }
-  await io.write(path.join(OUT, 'hair.glb'), doc);
+  await io.write(path.join(OUT, outName), doc);
 }
 
 // ---- anims.glb (selected clips from UAL1 + UAL2, no mesh) ----

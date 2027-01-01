@@ -1,18 +1,22 @@
 import { LEVELS } from '../game/levels';
 import type { SaveStore } from '../game/store';
-import type { GamePhase, RunHudState, SkinId, TimeOfDayMode, WorldId } from '../game/types';
+import type { CharacterId, CityId, GamePhase, RunHudState, SkinId, TimeOfDayMode, WorldId } from '../game/types';
 import {
+  CHARACTERS,
+  CITIES,
   MAX_UPGRADE_LEVEL,
   SKINS,
   UPGRADES,
   WORLD_LIST,
   WORLD_THEMES,
+  getCityById,
   getUpgradeCost,
 } from '../game/worlds';
 
 export interface UIActions {
   onPlayLevel: (levelId: number) => void;
   onOpenMap: () => void;
+  onOpenCities: () => void;
   onOpenShop: () => void;
   onBackTitle: () => void;
   onTogglePause: () => void;
@@ -20,6 +24,9 @@ export interface UIActions {
   onNextLevel: () => void;
   onActivateBoard: () => void;
   onEquipSkin: (skinId: SkinId) => void;
+  onEquipCharacter: (charId: CharacterId) => void;
+  onEquipCity: (cityId: CityId) => void;
+  onPreviewCity: (cityId: CityId) => void;
   onPreviewWorld: (worldId: WorldId) => void;
   onChangeTimeOfDay: (mode: TimeOfDayMode) => void;
   onSettingsChanged: () => void;
@@ -30,6 +37,7 @@ export interface UIActions {
 export class UIManager {
   private currentPhase: GamePhase = 'title';
   private selectedWorld: WorldId = 1;
+  private shopGenderFilter: 'all' | 'male' | 'female' = 'all';
   private settingsOpen = false;
   private lastHud: RunHudState | null = null;
   private popupContainer: HTMLDivElement;
@@ -72,6 +80,7 @@ export class UIManager {
     }
     if (
       this.currentPhase === 'map' ||
+      this.currentPhase === 'cities' ||
       this.currentPhase === 'shop' ||
       this.currentPhase === 'victory' ||
       this.currentPhase === 'gameover'
@@ -173,6 +182,8 @@ export class UIManager {
       this.renderTitle();
     } else if (this.currentPhase === 'map') {
       this.renderMap();
+    } else if (this.currentPhase === 'cities') {
+      this.renderCities();
     } else if (this.currentPhase === 'shop') {
       this.renderShop();
     } else if (this.currentPhase === 'playing') {
@@ -195,7 +206,7 @@ export class UIManager {
   private renderTitle(): void {
     const s = this.store.state;
     const nextLvl = Math.min(100, s.highestUnlocked);
-    const world = WORLD_THEMES[LEVELS[nextLvl - 1].world];
+    const city = getCityById(s.equippedCity);
     const totalStars = this.store.getTotalStars();
 
     const tod = s.settings.timeOfDayMode;
@@ -216,7 +227,7 @@ export class UIManager {
           </div>
         </div>
         <div class="brand-wrap">
-          <div class="brand-badge">WORLD ${world.id} · ${world.shortName}</div>
+          <div class="brand-badge">${city.badgeIcon} ${city.name.toUpperCase()} · LV ${nextLvl}</div>
           <h1 class="brand-logo">DropDash</h1>
           <p class="brand-sub">100 Express Delivery Levels · No Login</p>
         </div>
@@ -227,7 +238,8 @@ export class UIManager {
           ▶ PLAY LEVEL ${nextLvl}
         </button>
         <div class="sub-cta-row">
-          <button id="btn-map" class="btn btn-secondary sub-cta">🗺 100 LEVELS</button>
+          <button id="btn-map" class="btn btn-secondary sub-cta">🗺 LEVELS</button>
+          <button id="btn-cities" class="btn btn-secondary sub-cta" style="background:linear-gradient(135deg,#0284c7,#0ea5e9)">🏙 CITIES</button>
           <button id="btn-shop" class="btn btn-gold sub-cta">🎒 GARAGE</button>
         </div>
       </div>
@@ -241,6 +253,10 @@ export class UIManager {
     wrap.querySelector('#btn-map')?.addEventListener('click', () => {
       this.actions.onClickSound();
       this.actions.onOpenMap();
+    });
+    wrap.querySelector('#btn-cities')?.addEventListener('click', () => {
+      this.actions.onClickSound();
+      this.actions.onOpenCities();
     });
     wrap.querySelector('#btn-shop')?.addEventListener('click', () => {
       this.actions.onClickSound();
@@ -350,8 +366,72 @@ export class UIManager {
     });
   }
 
+  private renderCities(): void {
+    const s = this.store.state;
+    const el = document.createElement('div');
+    el.className = 'sheet-overlay transparent-top';
+    el.innerHTML = `
+      <div class="sheet-header">
+        <button id="cities-back" class="btn btn-ghost icon-btn" aria-label="Back">←</button>
+        <h2 class="sheet-title">City Maps</h2>
+        <span class="pill"><span class="coin-dot"></span> ${s.coins}</span>
+      </div>
+
+      <div class="shop-panel">
+        <div class="shop-section-title">Select City Route (Maharashtra)</div>
+        <div class="city-grid">
+          ${CITIES.map((c) => {
+            const unlocked = this.store.isCityUnlocked(c.id);
+            const equipped = s.equippedCity === c.id;
+            const status = equipped
+              ? 'ACTIVE'
+              : unlocked
+                ? 'SELECT'
+                : `🔒 ${c.cost} · LV ${c.unlockLevel}`;
+            return `
+              <button class="city-card ${equipped ? 'equipped' : ''} ${!unlocked ? 'locked' : ''}" data-city="${c.id}">
+                <div class="city-banner" style="background:${c.swatchCss}">
+                  <span class="city-icon">${c.badgeIcon}</span>
+                </div>
+                <div class="city-meta">
+                  <div class="city-name">${c.name}</div>
+                  <div class="city-sub">${c.subtitle}</div>
+                  <div class="city-status ${equipped ? 'active' : unlocked ? 'ready' : ''}">${status}</div>
+                </div>
+              </button>`;
+          }).join('')}
+        </div>
+      </div>
+    `;
+    this.root.appendChild(el);
+
+    el.querySelector('#cities-back')?.addEventListener('click', () => {
+      this.actions.onClickSound();
+      this.actions.onBackTitle();
+    });
+    el.querySelectorAll<HTMLButtonElement>('[data-city]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const cityId = btn.dataset.city as CityId;
+        const c = getCityById(cityId);
+        const result = this.store.buyOrEquipCity(cityId);
+        if (result === 'insufficient') {
+          this.actions.onPreviewCity(cityId);
+          this.showPopup(`NEED ${c.cost} COINS OR LV ${c.unlockLevel}`, '#fb923c');
+          return;
+        }
+        this.actions.onClickSound();
+        this.actions.onEquipCity(cityId);
+        if (result === 'bought') this.showPopup(`${c.name.toUpperCase()} UNLOCKED!`, '#fde047');
+        this.render();
+      });
+    });
+  }
+
   private renderShop(): void {
     const s = this.store.state;
+    const visibleChars = CHARACTERS.filter(
+      (c) => this.shopGenderFilter === 'all' || c.gender === this.shopGenderFilter
+    );
     const el = document.createElement('div');
     el.className = 'sheet-overlay transparent-top';
     el.innerHTML = `
@@ -362,9 +442,46 @@ export class UIManager {
       </div>
 
       <div class="shop-panel">
-        <div style="font-size:12px;font-weight:900;letter-spacing:1px;opacity:0.8;text-transform:uppercase">
-          Courier Suits
+        <div class="shop-section-head">
+          <div class="shop-section-title">Courier Runner</div>
+          <div class="gender-tabs" role="tablist" aria-label="Filter character type">
+            ${([
+              ['all', 'All'],
+              ['male', '♂ Male'],
+              ['female', '♀ Female'],
+            ] as const)
+              .map(
+                ([key, label]) =>
+                  `<button class="gender-tab ${this.shopGenderFilter === key ? 'active' : ''}" data-gender="${key}">${label}</button>`
+              )
+              .join('')}
+          </div>
         </div>
+        <div class="skin-row">
+          ${visibleChars
+            .map((ch) => {
+              const owned = s.ownedCharacters.includes(ch.id);
+              const equipped = s.equippedCharacter === ch.id;
+              const status = equipped
+                ? 'EQUIPPED'
+                : owned
+                  ? 'PLAY'
+                  : `<span class="coin-dot sm"></span> ${ch.cost}`;
+              const icon = ch.gender === 'female' ? '♀' : '♂';
+              return `
+                <button class="skin-card char-card ${equipped ? 'equipped' : ''}" data-character="${ch.id}">
+                  <div class="skin-swatch char-swatch" style="background:${ch.swatchCss}">
+                    <span class="gender-badge">${icon}</span>
+                  </div>
+                  <div class="skin-name">${ch.name}</div>
+                  <div class="char-role">${ch.role}</div>
+                  <div class="skin-status">${status}</div>
+                </button>`;
+            })
+            .join('')}
+        </div>
+
+        <div class="shop-section-title">Courier Suits</div>
         <div class="skin-row">
           ${SKINS.map((sk) => {
             const owned = s.ownedSkins.includes(sk.id);
@@ -379,9 +496,7 @@ export class UIManager {
           }).join('')}
         </div>
 
-        <div style="font-size:12px;font-weight:900;letter-spacing:1px;opacity:0.8;text-transform:uppercase;margin-top:4px">
-          Powerup Upgrades
-        </div>
+        <div class="shop-section-title" style="margin-top:4px">Powerup Upgrades</div>
         <div class="upgrade-list">
           ${UPGRADES.map((u) => {
             const lvl = s.upgrades[u.key];
@@ -415,6 +530,27 @@ export class UIManager {
     el.querySelector('#shop-back')?.addEventListener('click', () => {
       this.actions.onClickSound();
       this.actions.onBackTitle();
+    });
+    el.querySelectorAll<HTMLButtonElement>('[data-gender]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this.shopGenderFilter = btn.dataset.gender as 'all' | 'male' | 'female';
+        this.actions.onClickSound();
+        this.render();
+      });
+    });
+    el.querySelectorAll<HTMLButtonElement>('[data-character]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const charId = btn.dataset.character as CharacterId;
+        const result = this.store.buyOrEquipCharacter(charId);
+        if (result === 'insufficient') {
+          this.showPopup('NEED MORE COINS', '#ef4444');
+          return;
+        }
+        this.actions.onClickSound();
+        this.actions.onEquipCharacter(charId);
+        if (result === 'bought') this.showPopup('UNLOCKED!', '#fde047');
+        this.render();
+      });
     });
     el.querySelectorAll<HTMLButtonElement>('[data-skin]').forEach((btn) => {
       btn.addEventListener('click', () => {

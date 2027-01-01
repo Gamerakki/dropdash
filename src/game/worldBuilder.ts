@@ -1,11 +1,23 @@
 import * as THREE from 'three';
 import type { AssetLibrary, ModelKey } from './assets';
+import {
+  buildBougainvilleaPlanter,
+  buildCityHeroVista,
+  buildCitySidewalkFeature,
+  buildHDTree,
+  buildHighwayGantry,
+  buildIndianBuilding,
+  buildIndianVehicle,
+  buildOverheadWires,
+  buildScooter,
+} from './indianCities';
 import { applyCurvedWorld } from './shader';
 import type { TextureBank } from './textures';
 import {
   BUS_ROOF_HEIGHT,
   LANE_POSITIONS,
   ROAD_WIDTH,
+  type CityDef,
   type LevelLayout,
   type LightingPreset,
   type ObstacleData,
@@ -40,8 +52,9 @@ const WORLD_BUILDINGS: Record<number, ModelKey[]> = {
   5: ['bldg_1', 'bldg_2', 'bldg_3', 'bldg_4'],
 };
 
-const TAXI_KEYS: ModelKey[] = ['veh_taxi', 'veh_sedan_sports', 'veh_police'];
-const VAN_KEYS: ModelKey[] = ['veh_van', 'veh_suv_luxury', 'veh_delivery'];
+const PED_KEYS: ModelKey[] = ['ped_man_casual', 'ped_woman_casual', 'ped_man_worker', 'ped_woman_worker', 'ped_man_casual2'];
+const TAXI_KEYS: ModelKey[] = ['veh_taxi', 'veh_sedan', 'veh_hatchback', 'veh_suv', 'veh_sedan_sports'];
+const VAN_KEYS: ModelKey[] = ['veh_van', 'veh_suv_luxury', 'veh_delivery', 'veh_ambulance'];
 const BUS_KEYS: ModelKey[] = ['veh_delivery', 'veh_truck', 'veh_garbage_truck'];
 
 export class WorldBuilder {
@@ -66,9 +79,10 @@ export class WorldBuilder {
   private readonly ringGeo: THREE.TorusGeometry;
   private assets: AssetLibrary | null = null;
   private envKey = '';
+  private pedestrians: { obj: THREE.Object3D; baseY: number; phase: number }[] = [];
 
   constructor(private readonly textures: TextureBank) {
-    this.coinGeo = new THREE.CylinderGeometry(0.38, 0.38, 0.085, 20);
+    this.coinGeo = new THREE.CylinderGeometry(0.38, 0.38, 0.085, 28);
     this.coinGeo.rotateX(Math.PI / 2);
     this.coinMat = applyCurvedWorld(
       new THREE.MeshStandardMaterial({
@@ -128,7 +142,30 @@ export class WorldBuilder {
         })
       ),
     };
-    this.ringGeo = new THREE.TorusGeometry(0.66, 0.075, 10, 24);
+    this.ringGeo = new THREE.TorusGeometry(0.66, 0.075, 16, 36);
+  }
+
+  /** Rest rig is a stiff T/A-pose: swing both upper arms down to a relaxed idle hang. */
+  private relaxArms(root: THREE.Object3D): void {
+    root.updateMatrixWorld(true);
+    const bones: Record<string, THREE.Object3D> = {};
+    root.traverse((o) => {
+      const m = /^(UpperArm|LowerArm)\.?([LR])$/.exec(o.name);
+      if (m) bones[m[1] + m[2]] = o;
+    });
+    for (const s of ['L', 'R']) {
+      const up = bones['UpperArm' + s];
+      const lo = bones['LowerArm' + s];
+      if (!up || !lo || !up.parent) continue;
+      const a = up.getWorldPosition(new THREE.Vector3());
+      const d = lo.getWorldPosition(new THREE.Vector3()).sub(a).normalize();
+      const t = new THREE.Vector3(Math.sign(d.x || 1) * 0.1, -1, 0.05).normalize();
+      const q = new THREE.Quaternion().setFromUnitVectors(d, t);
+      const worldQ = up.getWorldQuaternion(new THREE.Quaternion());
+      const parentQ = up.parent.getWorldQuaternion(new THREE.Quaternion());
+      up.quaternion.copy(parentQ.invert().multiply(q.multiply(worldQ)));
+      up.updateMatrixWorld(true);
+    }
   }
 
   attachAssets(assets: AssetLibrary): void {
@@ -148,7 +185,7 @@ export class WorldBuilder {
     this.skylineTextures = [];
   }
 
-  private buildSkyline(theme: WorldTheme, preset: LightingPreset): void {
+  private buildSkyline(theme: WorldTheme, preset: LightingPreset, city?: CityDef): void {
     this.disposeSkyline();
     const isDark = preset.id === 'night';
     const lit = preset.windowsLit;
@@ -158,7 +195,7 @@ export class WorldBuilder {
       const tile = (t: THREE.Texture) => {
         const c = t.clone();
         c.wrapS = c.wrapT = THREE.RepeatWrapping;
-        c.repeat.set(1, 2.5);
+        c.repeat.set(1, city?.tallSkyline ? 3.2 : 2.5);
         c.needsUpdate = true;
         this.skylineTextures.push(c);
         return c;
@@ -186,12 +223,21 @@ export class WorldBuilder {
     for (let i = 0; i < 24; i++) {
       const angle = (i / 24) * Math.PI - Math.PI; // semicircle behind horizon (-Z)
       const dist = 112 + (i % 3) * 14;
+      const x = Math.cos(angle) * dist;
+      const z = Math.sin(angle) * dist - 18;
+      // Keep the central highway vista corridor completely clear for iconic city landmarks!
+      if (city && Math.abs(x) < 28) continue;
       const w = 10 + (i % 4) * 3.5;
-      const h = 24 + ((i * 13) % 28);
+      const baseH = city?.tallSkyline
+        ? 36 + ((i * 17) % 38)
+        : city?.id === 'nashik' || city?.id === 'nagpur'
+          ? 14 + ((i * 11) % 14)
+          : 24 + ((i * 13) % 28);
+      const h = baseH;
       const boxGeo = new THREE.BoxGeometry(w, h, 8);
       this.skylineGeometries.push(boxGeo);
       const t = new THREE.Mesh(boxGeo, towerMats[i % towerMats.length]);
-      t.position.set(Math.cos(angle) * dist, h * 0.5 - 6, Math.sin(angle) * dist - 18);
+      t.position.set(x, h * 0.5 - 6, z);
       this.skylineGroup.add(t);
 
       // Subtle glowing beacon dots on distant towers at night/sunset
@@ -201,20 +247,32 @@ export class WorldBuilder {
         this.skylineGroup.add(beacon);
       }
     }
+
+    // Iconic real-world skyline hero landmark for Mumbai, Pune, Nashik, and Nagpur
+    if (city) {
+      const vista = buildCityHeroVista(
+        city.id,
+        preset,
+        this.textures,
+        this.skylineGeometries,
+        this.skylineMaterials
+      );
+      this.skylineGroup.add(vista);
+    }
   }
 
-  buildEnvironment(theme: WorldTheme, preset: LightingPreset): void {
-    const key = `${theme.id}_${preset.id}_${this.assets?.loaded ? 'glb' : 'fallback'}`;
+  buildEnvironment(theme: WorldTheme, preset: LightingPreset, city?: CityDef): void {
+    const key = `${theme.id}_${preset.id}_${city?.id ?? 'default'}_${this.assets?.loaded ? 'glb' : 'fallback'}`;
     if (this.envKey === key && this.segmentGroups.length > 0) return;
     this.clearEnvironment();
     this.envKey = key;
 
-    this.buildSkyline(theme, preset);
+    this.buildSkyline(theme, preset, city);
 
     const lightsOn = preset.streetlightsOn || theme.id === 3;
     const wet = theme.wetRoad || preset.wetBoost;
 
-    const roadMaps = this.textures.getRoadMaps(theme, preset);
+    const roadMaps = this.textures.getRoadMaps(theme, preset, city);
     const roadGeo = new THREE.PlaneGeometry(ROAD_WIDTH, SEGMENT_LENGTH, 1, 8);
     roadGeo.rotateX(-Math.PI / 2);
     const roadMat = applyCurvedWorld(
@@ -223,13 +281,13 @@ export class WorldBuilder {
         bumpMap: roadMaps.bumpMap,
         bumpScale: 0.045,
         roughnessMap: roadMaps.roughnessMap,
-        roughness: wet ? 0.45 : 0.9,
-        metalness: wet ? 0.34 : 0.04,
-        envMapIntensity: wet ? 1.55 : 0.5,
+        roughness: wet ? 0.45 : 0.92,
+        metalness: wet ? 0.3 : 0.02,
+        envMapIntensity: wet ? 0.85 : 0.16,
       })
     );
 
-    const swMaps = this.textures.getSidewalkMaps(theme);
+    const swMaps = this.textures.getSidewalkMaps(theme, city);
     const sidewalkGeo = new THREE.BoxGeometry(6.8, 0.28, SEGMENT_LENGTH);
     const sidewalkMat = applyCurvedWorld(
       new THREE.MeshStandardMaterial({
@@ -243,7 +301,7 @@ export class WorldBuilder {
     const curbGeo = new THREE.BoxGeometry(0.32, 0.32, SEGMENT_LENGTH);
     const curbMat = applyCurvedWorld(
       new THREE.MeshStandardMaterial({
-        map: this.textures.getCurbTexture(theme),
+        map: this.textures.getCurbTexture(theme, city),
         roughness: 0.8,
       })
     );
@@ -251,7 +309,7 @@ export class WorldBuilder {
     const stripeMat = applyCurvedWorld(
       new THREE.MeshBasicMaterial({ color: 0xf8fafc, transparent: true, opacity: 0.82 })
     );
-    const lightGlowHex = theme.id === 3 ? '#ff8ad4' : theme.id === 5 ? '#7dd3fc' : '#ffd796';
+    const lightGlowHex = city?.lightGlowHex ?? (theme.id === 3 ? '#ff8ad4' : theme.id === 5 ? '#7dd3fc' : '#ffd796');
     const lampHaloMat = new THREE.SpriteMaterial({
       map: this.textures.getLightPoolTexture(lightGlowHex),
       transparent: true,
@@ -281,7 +339,10 @@ export class WorldBuilder {
       bulbEmissiveMat, redLensMat, greenLensMat, poleMat
     );
 
-    const worldBldgs = WORLD_BUILDINGS[theme.id] ?? WORLD_BUILDINGS[1];
+    const bldgPool = (city?.buildings ?? WORLD_BUILDINGS[theme.id] ?? WORLD_BUILDINGS[1]) as ModelKey[];
+    const treePool = (city?.trees ?? ['prop_tree1', 'prop_tree2']) as ModelKey[];
+    const propPool = (city?.sideProps ?? []) as ModelKey[];
+    const streetLightKey: ModelKey = city?.streetLightKey ?? 'prop_streetlight';
 
     for (let i = 0; i < SCENERY_SEGMENTS; i++) {
       const seg = new THREE.Group();
@@ -313,11 +374,31 @@ export class WorldBuilder {
         sw.receiveShadow = true;
         seg.add(sw);
 
-        // Artist-sculpted Quaternius buildings flanking both sides!
+        // City buildings: realistic Indian facades when city is selected, Quaternius otherwise
         for (let b = 0; b < 2; b++) {
-          const bKey = worldBldgs[(i + b + (side === 1 ? 1 : 0)) % worldBldgs.length];
-          const targetH =
-            theme.id === 1
+          if (city) {
+            const targetH = city.tallSkyline
+              ? 15 + ((i * 3 + b + (side === 1 ? 1 : 0)) % 4) * 3.8
+              : city.id === 'pune'
+                ? 11 + ((i * 2 + b + (side === 1 ? 1 : 0)) % 4) * 2.8
+                : city.id === 'nashik'
+                  ? 9.5 + ((i + b) % 3) * 2.1
+                  : 10.5 + ((i + b + (side === 1 ? 1 : 0)) % 3) * 2.4;
+            const bldg = buildIndianBuilding(
+              city.id,
+              i * 2 + b + (side === 1 ? 3 : 0),
+              side as -1 | 1,
+              targetH,
+              preset,
+              this.textures,
+              this.sharedGeometries,
+              this.sharedMaterials
+            );
+            bldg.position.set(side * (ROAD_WIDTH * 0.5 + 9.4), 0.2, (b - 0.5) * 10.0);
+            seg.add(bldg);
+          } else {
+            const bKey = bldgPool[(i + b + (side === 1 ? 1 : 0)) % bldgPool.length];
+            const targetH = theme.id === 1
               ? 8.5 + ((i + b) % 3) * 2.0
               : theme.id === 2
                 ? 17 + ((i * 3 + b) % 4) * 3.8
@@ -326,21 +407,22 @@ export class WorldBuilder {
                   : theme.id === 4
                     ? 10.5 + ((i + b) % 3) * 2.8
                     : 15 + ((i + b) % 3) * 3.2;
-          const bModel = this.assets?.cloneStatic(bKey, {
-            targetHeight: targetH,
-            rotateY: side === -1 ? Math.PI / 2 : -Math.PI / 2,
-            envIntensity: theme.id === 2 ? 1.35 : 0.75,
-          });
-          if (bModel) {
-            bModel.position.set(side * (ROAD_WIDTH * 0.5 + 9.2), 0.2, (b - 0.5) * 10.2);
-            seg.add(bModel);
+            const bModel = this.assets?.cloneStatic(bKey, {
+              targetHeight: targetH,
+              rotateY: side === -1 ? Math.PI / 2 : -Math.PI / 2,
+              envIntensity: theme.id === 2 ? 1.25 : 0.75,
+            });
+            if (bModel) {
+              bModel.position.set(side * (ROAD_WIDTH * 0.5 + 9.2), 0.2, (b - 0.5) * 10.2);
+              seg.add(bModel);
+            }
           }
         }
 
-        // Artist-sculpted Streetlight_Single.glb + HDR bloom bulb + soft atmospheric halo/pool
+        // City streetlights (double-arm Marine Drive lamps in Mumbai!)
         const poleX = side * (ROAD_WIDTH * 0.5 + 0.85);
-        const slModel = this.assets?.cloneStatic('prop_streetlight', {
-          targetHeight: 5.8,
+        const slModel = this.assets?.cloneStatic(streetLightKey, {
+          targetHeight: city?.streetLightKey === 'prop_streetlight_double' ? 6.4 : 5.8,
           rotateY: side === -1 ? Math.PI / 2 : -Math.PI / 2,
         });
         if (slModel) {
@@ -378,22 +460,120 @@ export class WorldBuilder {
           }
         }
 
-        // Stop signs, trees, bushes & glowing neon signs for rich lived-in city streets!
-        if (theme.id === 1 || (theme.id === 2 && i % 2 === 0)) {
-          const tKey: ModelKey = (i + (side === 1 ? 1 : 0)) % 2 === 0 ? 'prop_tree1' : 'prop_tree2';
-          const tree = this.assets?.cloneStatic(tKey, { targetHeight: 4.8 });
+        // Smooth organic HD trees for Pune/Nashik/Nagpur, sculpted palms + bougainvillea planters for Mumbai
+        if (city && city.id !== 'mumbai') {
+          const hdTree = buildHDTree(
+            city.id,
+            i + (side === 1 ? 1 : 0),
+            this.textures,
+            this.sharedGeometries,
+            this.sharedMaterials
+          );
+          hdTree.position.set(side * (ROAD_WIDTH * 0.5 + 2.75), 0.24, 5.8);
+          seg.add(hdTree);
+        } else {
+          const tKey = treePool[(i + (side === 1 ? 1 : 0)) % treePool.length];
+          const tree = this.assets?.cloneStatic(tKey, { targetHeight: city?.treeHeight ?? 4.8 });
           if (tree) {
-            tree.position.set(side * (ROAD_WIDTH * 0.5 + 2.6), 0.24, 5.8);
+            tree.position.set(side * (ROAD_WIDTH * 0.5 + 2.65), 0.24, 5.8);
             seg.add(tree);
           }
-          const bush = this.assets?.cloneStatic('prop_bush1', { targetHeight: 0.9 });
-          if (bush) {
-            bush.position.set(side * (ROAD_WIDTH * 0.5 + 2.2), 0.24, -4.6);
-            seg.add(bush);
+          if (city?.id === 'mumbai' && i % 2 === 0) {
+            const planter = buildBougainvilleaPlanter(
+              side as -1 | 1,
+              this.sharedGeometries,
+              this.sharedMaterials
+            );
+            planter.position.set(side * (ROAD_WIDTH * 0.5 + 3.2), 0.24, 2.2);
+            seg.add(planter);
           }
         }
 
-        if (theme.id === 3) {
+        // Subtle overhead catenary utility wires strung between streetlights over sidewalks
+        if (city) {
+          seg.add(buildOverheadWires(side as -1 | 1, SEGMENT_LENGTH, this.sharedGeometries, this.sharedMaterials));
+
+          // Sidewalk street life: standing pedestrians facing the road
+          if (this.assets && (i + (side === 1 ? 1 : 0)) % 2 === 0) {
+            const crowd = i % 3 === 1 ? 2 : 1;
+            for (let p = 0; p < crowd; p++) {
+              const pk = PED_KEYS[(i * 3 + p * 2 + (side === 1 ? 1 : 0)) % PED_KEYS.length];
+              const ped = this.assets.cloneCharacter(pk, 1.62 + ((i + p) % 4) * 0.045);
+              if (!ped) continue;
+              this.relaxArms(ped);
+              ped.traverse((o) => {
+                const mesh = o as THREE.Mesh;
+                if (!mesh.isMesh) return;
+                const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+                for (const m of mats) {
+                  applyCurvedWorld(m);
+                  this.sharedMaterials.push(m);
+                }
+              });
+              ped.position.set(side * (ROAD_WIDTH * 0.5 + 3.5 + p * 0.6), 0.24, -1.4 + p * 1.05);
+              ped.rotation.y = (side === -1 ? Math.PI / 2 : -Math.PI / 2) + (p === 1 ? 0.5 * side : 0);
+              seg.add(ped);
+              this.pedestrians.push({ obj: ped, baseY: ped.rotation.y, phase: i * 1.9 + p * 2.7 + (side === 1 ? 1.3 : 0) });
+              const pShadow = new THREE.Mesh(
+                new THREE.PlaneGeometry(0.95, 0.95),
+                new THREE.MeshBasicMaterial({
+                  map: this.textures.getShadowDiscTexture(),
+                  transparent: true,
+                  depthWrite: false,
+                  opacity: 0.4,
+                })
+              );
+              this.sharedGeometries.push(pShadow.geometry);
+              this.sharedMaterials.push(pShadow.material as THREE.Material);
+              pShadow.rotation.x = -Math.PI / 2;
+              pShadow.position.set(ped.position.x, 0.285, ped.position.z);
+              seg.add(pShadow);
+            }
+          }
+
+          // Parked scooter near the shopfronts (iconic Indian two-wheeler)
+          if (i % 3 === 0) {
+            const scooter = buildScooter(i + (side === 1 ? 2 : 0), this.textures, this.sharedGeometries, this.sharedMaterials);
+            scooter.position.set(side * (ROAD_WIDTH * 0.5 + 4.7), 0.24, 2.4);
+            scooter.rotation.y = (i % 2 === 0 ? 0 : Math.PI) + 0.06 * side;
+            seg.add(scooter);
+          }
+        }
+
+        // City signature sidewalk features (bus stops, Deepstambh, Nagpur Santra orange stalls)
+        if (city && i % 3 === 1) {
+          const feature = buildCitySidewalkFeature(
+            city.id,
+            i,
+            side as -1 | 1,
+            preset,
+            this.textures,
+            this.sharedGeometries,
+            this.sharedMaterials
+          );
+          feature.position.set(0, 0.24, -4.4);
+          seg.add(feature);
+        } else if (propPool.length > 0 && i % 2 === 0) {
+          const pKey = propPool[(i + (side === 1 ? 1 : 0)) % propPool.length];
+          const isNeon = pKey === 'prop_neon_sign1' || pKey === 'prop_neon_sign2';
+          const isGazebo = pKey === 'prop_gazebo';
+          const isBush = pKey === 'prop_berry_bush' || pKey === 'prop_bush1';
+          const pH = isNeon ? 2.2 : isGazebo ? 3.8 : isBush ? 1.15 : pKey === 'prop_bench1' ? 0.95 : 2.5;
+          const prop = this.assets?.cloneStatic(pKey, {
+            targetHeight: pH,
+            rotateY: side === -1 ? Math.PI / 2 : -Math.PI / 2,
+          });
+          if (prop) {
+            prop.position.set(
+              side * (ROAD_WIDTH * 0.5 + (isNeon ? 3.8 : isGazebo ? 3.6 : 2.85)),
+              isNeon ? 2.8 : 0.24,
+              isNeon ? 4.2 : -4.6
+            );
+            seg.add(prop);
+          }
+        }
+
+        if (theme.id === 3 && !city) {
           const signKey: ModelKey = i % 2 === 0 ? 'prop_neon_sign1' : 'prop_neon_sign2';
           const sign = this.assets?.cloneStatic(signKey, {
             targetHeight: 2.2,
@@ -429,16 +609,30 @@ export class WorldBuilder {
         }
       }
 
-      if (theme.hasLanternArches && i % 2 === 0) {
+      // Overhead Indian NHAI / municipal green highway directional gantry (i % 5 === 3 clears City Maps title!)
+      if (city && i % 5 === 3) {
+        const gantry = buildHighwayGantry(
+          city.id,
+          preset,
+          this.textures,
+          this.sharedGeometries,
+          this.sharedMaterials
+        );
+        seg.add(gantry);
+      }
+
+      if ((theme.hasLanternArches || city?.hasLanternArches) && i % 2 === 0) {
+        const archY = city?.id === 'nashik' ? 7.4 : 6.2;
         const beam = new THREE.Mesh(new THREE.BoxGeometry(ROAD_WIDTH + 2.6, 0.14, 0.14), poleMat);
-        beam.position.set(0, 6.2, 0);
+        beam.position.set(0, archY, 0);
         seg.add(beam);
+        const [lcA, lcB] = city?.lanternColors ?? [0xff4d94, 0xffdf7a];
         for (let k = -3; k <= 3; k++) {
           const lantern = new THREE.Mesh(
             new THREE.SphereGeometry(0.28, 10, 8),
-            new THREE.MeshBasicMaterial({ color: k % 2 === 0 ? 0xff4d94 : 0xffdf7a })
+            new THREE.MeshBasicMaterial({ color: k % 2 === 0 ? lcA : lcB })
           );
-          lantern.position.set(k * 1.15, 5.88, 0);
+          lantern.position.set(k * 1.15, archY - 0.32, 0);
           seg.add(lantern);
         }
       }
@@ -460,6 +654,15 @@ export class WorldBuilder {
     }
   }
 
+  /** Subtle idle life for sidewalk pedestrians: weight shift, slow head-turn yaw, breathing. */
+  updateAmbient(t: number): void {
+    for (const p of this.pedestrians) {
+      p.obj.rotation.y = p.baseY + Math.sin(t * 0.55 + p.phase) * 0.09;
+      p.obj.rotation.z = Math.sin(t * 0.85 + p.phase * 1.7) * 0.02;
+      p.obj.scale.y = 1 + Math.sin(t * 1.9 + p.phase) * 0.0045;
+    }
+  }
+
   updateEnvironmentScroll(playerDistance: number): void {
     const totalLength = SCENERY_SEGMENTS * SEGMENT_LENGTH;
     for (let i = 0; i < this.segmentGroups.length; i++) {
@@ -475,7 +678,8 @@ export class WorldBuilder {
   populateLevel(
     layout: LevelLayout,
     theme: WorldTheme,
-    preset: LightingPreset
+    preset: LightingPreset,
+    city?: CityDef
   ): {
     obstacles: ActiveObstacle[];
     pickups: ActivePickup[];
@@ -546,7 +750,8 @@ export class WorldBuilder {
         beamPoolMat,
         rampMat,
         beaconMat,
-        gateStripMat
+        gateStripMat,
+        city
       );
       group.position.set(LANE_POSITIONS[obs.lane], 0, -obs.z);
       this.levelGroup.add(group);
@@ -600,7 +805,8 @@ export class WorldBuilder {
     beamPoolMat: THREE.Material,
     rampMat: THREE.Material,
     beaconMat: THREE.Material,
-    gateStripMat: THREE.Material
+    gateStripMat: THREE.Material,
+    city?: CityDef
   ): THREE.Group {
     const g = new THREE.Group();
 
@@ -624,6 +830,20 @@ export class WorldBuilder {
         g.add(leg, beacon);
       }
       g.add(bar, bar2);
+      const bShadow = new THREE.Mesh(
+        this.trackLevelGeo(new THREE.PlaneGeometry(2.3, 1.3)),
+        this.trackLevelMat(
+          new THREE.MeshBasicMaterial({
+            map: this.textures.getShadowDiscTexture(),
+            transparent: true,
+            depthWrite: false,
+            opacity: 0.42,
+          })
+        )
+      );
+      bShadow.rotation.x = -Math.PI / 2;
+      bShadow.position.y = 0.025;
+      g.add(bShadow);
       return g;
     }
 
@@ -673,30 +893,75 @@ export class WorldBuilder {
       return g;
     }
 
-    // === Real Artist-Sculpted Kenney Vehicle `.glb` ===
+    // === Authentic Indian Vehicles (Auto-Rickshaw, Kaali-Peeli, BEST/PMPML/CITILINC/AAPALI Bus) ===
     const style = obs.type === 'moving_vehicle' ? obs.vehicleStyle ?? 'taxi' : obs.type;
     const isOncoming = obs.type === 'moving_vehicle';
     const isBus = style === 'bus';
     const isVan = style === 'van';
-    const pool = isBus ? BUS_KEYS : isVan ? VAN_KEYS : TAXI_KEYS;
-    const vKey = pool[(obs.colorIndex ?? 0) % pool.length];
     const targetLen = obs.length;
     const targetH = isBus ? BUS_ROOF_HEIGHT : obs.height;
     const targetW = isBus ? 2.08 : isVan ? 1.92 : 1.88;
 
-    // Kenney cars face +Z by default; parked face away (-Z = Math.PI), oncoming face player (+Z = 0)
-    const vModel = this.assets?.cloneStatic(vKey, {
-      targetWidth: targetW,
-      targetHeight: targetH,
-      targetLength: targetLen,
-      rotateY: isOncoming ? 0 : Math.PI,
-      uniform: false,
-      envIntensity: 1.45,
-      roughness: 0.38, // Kenney colormap ships fully matte; add clear-coat sheen
-      metalness: 0.2,
-    });
-    if (vModel) {
-      g.add(vModel);
+    if (city && (isBus || (style === 'taxi' && (obs.colorIndex ?? 0) % 2 === 0))) {
+      const indStyle = isBus ? 'indian_bus' : 'auto';
+      const indVeh = buildIndianVehicle(
+        indStyle,
+        city.id,
+        isOncoming,
+        targetW,
+        targetH,
+        targetLen,
+        headlightsOn,
+        this.textures,
+        this.levelGeometries,
+        this.levelMaterials
+      );
+      g.add(indVeh);
+    } else {
+      const pool = isBus ? BUS_KEYS : isVan ? VAN_KEYS : TAXI_KEYS;
+      const vKey = pool[(obs.colorIndex ?? 0) % pool.length];
+      // Kenney cars face +Z by default; parked face away (-Z = Math.PI), oncoming face player (+Z = 0)
+      const vModel = this.assets?.cloneStatic(vKey, {
+        targetWidth: targetW,
+        targetHeight: targetH,
+        targetLength: targetLen,
+        rotateY: isOncoming ? 0 : Math.PI,
+        uniform: false,
+        envIntensity: 1.55,
+        roughness: 0.28,
+        metalness: 0.22,
+        clearcoat: isVan ? 0.75 : 0.85,
+      });
+      if (vModel) {
+        g.add(vModel);
+      }
+      if (city && !isOncoming) {
+        const pMat = this.trackLevelMat(
+          applyCurvedWorld(
+            new THREE.MeshStandardMaterial({
+              map: this.textures.getLicensePlateTexture(city.id, style === 'taxi'),
+              roughness: 0.4,
+            })
+          )
+        );
+        const plate = new THREE.Mesh(this.trackLevelGeo(new THREE.PlaneGeometry(0.5, 0.17)), pMat);
+        plate.position.set(0, 0.5, targetLen * 0.5 + 0.03);
+        g.add(plate);
+      }
+      const vShadow = new THREE.Mesh(
+        this.trackLevelGeo(new THREE.PlaneGeometry(targetW * 1.24, targetLen * 1.16)),
+        this.trackLevelMat(
+          new THREE.MeshBasicMaterial({
+            map: this.textures.getShadowDiscTexture(),
+            transparent: true,
+            depthWrite: false,
+            opacity: 0.5,
+          })
+        )
+      );
+      vShadow.rotation.x = -Math.PI / 2;
+      vShadow.position.y = 0.025;
+      g.add(vShadow);
     }
 
     // Crisp HDR glowing headlights (oncoming) / brake taillights (parked) facing player (+Z)
@@ -836,6 +1101,7 @@ export class WorldBuilder {
       this.environmentGroup.remove(this.environmentGroup.children[0]);
     }
     this.segmentGroups.length = 0;
+    this.pedestrians.length = 0;
     for (const g of this.sharedGeometries) g.dispose();
     for (const m of this.sharedMaterials) m.dispose();
     this.sharedGeometries = [];

@@ -43,6 +43,7 @@ let engine: GameEngine;
 ui = new UIManager(uiRoot, store, {
   onPlayLevel: (levelId) => engine.startLevel(levelId),
   onOpenMap: () => engine.setPhase('map'),
+  onOpenCities: () => engine.setPhase('cities'),
   onOpenShop: () => engine.setPhase('shop'),
   onBackTitle: () => engine.setPhase('title'),
   onTogglePause: () => engine.togglePause(),
@@ -50,13 +51,18 @@ ui = new UIManager(uiRoot, store, {
   onNextLevel: () => engine.nextLevel(),
   onActivateBoard: () => engine.activateHoverboardManual(),
   onEquipSkin: (skinId) => engine.setSkin(skinId),
+  onEquipCharacter: (charId) => engine.setCharacter(charId),
+  onEquipCity: (cityId) => engine.setCity(cityId),
+  onPreviewCity: (cityId) => engine.previewCity(cityId),
   onPreviewWorld: (worldId) => engine.previewWorld(worldId),
   onChangeTimeOfDay: (mode) => engine.setTimeOfDayMode(mode),
   onSettingsChanged: () => {
     audio.setSettings(store.state.settings.sfx, store.state.settings.music);
   },
   onResetProgress: () => {
+    engine.setCharacter(store.state.equippedCharacter);
     engine.setSkin(store.state.equippedSkin);
+    engine.setCity(store.state.equippedCity);
     audio.setSettings(store.state.settings.sfx, store.state.settings.music);
     engine.setPhase('title');
   },

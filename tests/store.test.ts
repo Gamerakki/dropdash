@@ -71,4 +71,72 @@ describe('SaveStore', () => {
     expect(store.isLevelUnlocked(100)).toBe(true);
     expect(store.state.settings.timeOfDayMode).toBe('night');
   });
+
+  it('supports male and female character selection with backward-compatible saves', () => {
+    const storage = createMemoryStorage();
+    const store = new SaveStore(storage);
+    // Both Leo (male) and Maya (female) are unlocked free by default
+    expect(store.state.ownedCharacters).toContain('leo');
+    expect(store.state.ownedCharacters).toContain('maya');
+    expect(store.state.equippedCharacter).toBe('leo');
+
+    // Equip Maya (female) free
+    expect(store.buyOrEquipCharacter('maya')).toBe('equipped');
+    expect(store.state.equippedCharacter).toBe('maya');
+
+    // Buy Zoe (female, 200 coins) from starter 250 coins
+    expect(store.buyOrEquipCharacter('zoe')).toBe('bought');
+    expect(store.state.equippedCharacter).toBe('zoe');
+    expect(store.state.coins).toBe(50);
+
+    // Insufficient coins for Kai (male, 550 coins)
+    expect(store.buyOrEquipCharacter('kai')).toBe('insufficient');
+
+    // Old save JSON missing ownedCharacters/equippedCharacter loads safely
+    storage.setItem(
+      'dropdash_save_v1',
+      JSON.stringify({ highestUnlocked: 5, coins: 100, ownedSkins: ['classic'], equippedSkin: 'classic' })
+    );
+    const migrated = new SaveStore(storage);
+    expect(migrated.state.ownedCharacters).toEqual(['leo', 'maya']);
+    expect(migrated.state.equippedCharacter).toBe('leo');
+  });
+
+  it('supports unlocking and selecting Mumbai, Pune, Nashik, and Nagpur city maps', () => {
+    const storage = createMemoryStorage();
+    const store = new SaveStore(storage);
+    // Mumbai unlocked by default; Pune, Nashik, Nagpur locked initially
+    expect(store.state.equippedCity).toBe('mumbai');
+    expect(store.isCityUnlocked('mumbai')).toBe(true);
+    expect(store.isCityUnlocked('pune')).toBe(false);
+    expect(store.isCityUnlocked('nashik')).toBe(false);
+    expect(store.isCityUnlocked('nagpur')).toBe(false);
+
+    // Unlock Pune with starter 250 coins
+    expect(store.buyOrEquipCity('pune')).toBe('bought');
+    expect(store.state.equippedCity).toBe('pune');
+    expect(store.state.coins).toBe(0);
+
+    // Insufficient coins for Nashik / Nagpur
+    expect(store.buyOrEquipCity('nashik')).toBe('insufficient');
+    expect(store.buyOrEquipCity('nagpur')).toBe('insufficient');
+
+    // Progressing past level 10 auto-unlocks Nashik
+    store.recordLevelComplete(9, 1000, 10, 2);
+    expect(store.isCityUnlocked('nashik')).toBe(true);
+    expect(store.buyOrEquipCity('nashik')).toBe('equipped');
+    expect(store.state.equippedCity).toBe('nashik');
+
+    // Sandbox unlock allows equipping Nagpur without permanently adding it to ownedCities
+    store.updateSettings({ sandboxUnlockAll: true });
+    expect(store.buyOrEquipCity('nagpur')).toBe('equipped');
+    store.updateSettings({ sandboxUnlockAll: false });
+    expect(store.state.ownedCities).not.toContain('nagpur');
+
+    // Old save JSON missing ownedCities/equippedCity defaults safely to Mumbai
+    storage.setItem('dropdash_save_v1', JSON.stringify({ highestUnlocked: 1, coins: 100 }));
+    const migrated = new SaveStore(storage);
+    expect(migrated.state.ownedCities).toEqual(['mumbai']);
+    expect(migrated.state.equippedCity).toBe('mumbai');
+  });
 });

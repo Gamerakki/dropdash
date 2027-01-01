@@ -3,6 +3,7 @@ import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
+import { SMAAPass } from 'three/examples/jsm/postprocessing/SMAAPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import type { AssetLibrary } from './assets';
 import type { AudioEngine } from './audio';
@@ -10,13 +11,16 @@ import { ChaserGroup, CourierMesh, type CourierAnimState } from './character';
 import { InputController, type GameAction } from './input';
 import { generateLevelLayout, getLevelConfig } from './levels';
 import { ParticleSystem } from './particles';
-import { worldCurveUniforms } from './shader';
+import { windUniforms, worldCurveUniforms } from './shader';
 import type { SaveStore } from './store';
 import { TextureBank } from './textures';
 import {
   BUS_ROOF_HEIGHT,
   LANE_POSITIONS,
   type ActivePowerups,
+  type CharacterId,
+  type CityDef,
+  type CityId,
   type GamePhase,
   type LevelConfig,
   type LightingPreset,
@@ -26,7 +30,7 @@ import {
   type TimeOfDayMode,
   type WorldTheme,
 } from './types';
-import { LIGHTING_PRESETS, WORLD_THEMES, getSkinById, getUpgradeDuration } from './worlds';
+import { LIGHTING_PRESETS, WORLD_THEMES, getCharacterById, getCityById, getSkinById, getUpgradeDuration } from './worlds';
 import { WorldBuilder, type ActiveObstacle, type ActivePickup } from './worldBuilder';
 
 export interface EngineCallbacks {
@@ -47,12 +51,20 @@ export class GameEngine {
   private composer: EffectComposer | null = null;
   private bloomPass: UnrealBloomPass | null = null;
   private gradePass: ShaderPass | null = null;
+  private smaaPass: SMAAPass | null = null;
+  private blurPass: ShaderPass | null = null;
+  private blurTarget = 0;
+  private blurStrength = 0;
   private readonly scene = new THREE.Scene();
   private readonly camera: THREE.PerspectiveCamera;
   private readonly ambient: THREE.AmbientLight;
   private readonly hemi: THREE.HemisphereLight;
   private readonly sun: THREE.DirectionalLight;
+  private readonly rimLight: THREE.DirectionalLight;
   private readonly nightRimLight: THREE.PointLight;
+  private readonly _camGoal = new THREE.Vector3();
+  private readonly _lookGoal = new THREE.Vector3();
+  private readonly _chaserGoal = new THREE.Vector3();
   private readonly pmrem: THREE.PMREMGenerator;
   private readonly envCache = new Map<TimeOfDay, THREE.WebGLRenderTarget>();
   private readonly celestialDisc: THREE.Mesh;
@@ -67,6 +79,7 @@ export class GameEngine {
 
   private currentTheme: WorldTheme = WORLD_THEMES[1];
   private currentPreset: LightingPreset = LIGHTING_PRESETS.day;
+  private currentCity: CityDef = getCityById('mumbai');
   private currentConfig: LevelConfig = getLevelConfig(1);
   private phase: GamePhase = 'title';
   private rafId: number | null = null;
@@ -149,11 +162,13 @@ export class GameEngine {
       powerPreference: 'high-performance',
       alpha: false,
     });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    const dpr = this.getTargetDpr();
+    this.renderer.setPixelRatio(dpr);
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.08;
-    // Real angled directional shadows!
+    this.textures.setMaxAnisotropy(this.renderer.capabilities.getMaxAnisotropy());
+    // Soft high-resolution angled directional shadows!
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.pmrem = new THREE.PMREMGenerator(this.renderer);
@@ -169,18 +184,23 @@ export class GameEngine {
     this.sun.position.set(18, 22, 10);
     this.sun.castShadow = true;
     const isMobile = /Android|iPhone|iPad/i.test(navigator.userAgent);
-    this.sun.shadow.mapSize.set(isMobile ? 1024 : 2048, isMobile ? 1024 : 2048);
+    this.sun.shadow.mapSize.set(isMobile ? 1536 : 2048, isMobile ? 1536 : 2048);
     this.sun.shadow.camera.near = 2;
-    this.sun.shadow.camera.far = 105;
-    this.sun.shadow.camera.left = -24;
-    this.sun.shadow.camera.right = 24;
-    this.sun.shadow.camera.top = 36;
-    this.sun.shadow.camera.bottom = -22;
-    this.sun.shadow.bias = -0.0005;
-    this.sun.shadow.normalBias = 0.032;
-    this.sun.shadow.radius = 3;
+    this.sun.shadow.camera.far = 90;
+    this.sun.shadow.camera.left = -18;
+    this.sun.shadow.camera.right = 18;
+    this.sun.shadow.camera.top = 28;
+    this.sun.shadow.camera.bottom = -14;
+    this.sun.shadow.bias = -0.0004;
+    this.sun.shadow.normalBias = 0.028;
+    this.sun.shadow.radius = 4;
     this.scene.add(this.sun.target);
     this.sun.target.position.set(0, 0, -6);
+
+    // Subtle backlight rim lighting to carve crisp highlights around runner & vehicles
+    this.rimLight = new THREE.DirectionalLight(0xfff1d6, 0.85);
+    this.rimLight.position.set(-10, 14, -22);
+    this.scene.add(this.rimLight);
 
     // Subtle warm dynamic streetlight bounce near courier during sunset/night
     this.nightRimLight = new THREE.PointLight(0xffcb78, 0, 18, 1.5);
@@ -219,19 +239,22 @@ export class GameEngine {
     this.scene.add(this.worldBuilder.environmentGroup);
     this.scene.add(this.worldBuilder.levelGroup);
     this.scene.add(this.jetpackCoinsGroup);
+    this.particles.attachTextures(
+      this.textures.getParticleTexture('soft'),
+      this.textures.getParticleTexture('spark')
+    );
     this.scene.add(this.particles.group);
 
-    // Selective HDR Bloom post-processing (glows headlights, neon, streetlights, coins, sun)
+    // HiDPI EffectComposer: WebGL2 4x MSAA + selective HDR Bloom + filmic grade/vignette + Output + SMAA
     try {
       const w = Math.max(1, canvas.clientWidth || window.innerWidth);
       const h = Math.max(1, canvas.clientHeight || window.innerHeight);
-      const isMobile = /Android|iPhone|iPad/i.test(navigator.userAgent);
-      const rt = new THREE.WebGLRenderTarget(w, h, {
+      const rt = new THREE.WebGLRenderTarget(Math.round(w * dpr), Math.round(h * dpr), {
         type: THREE.HalfFloatType,
-        samples: isMobile ? 0 : 4,
+        samples: this.renderer.capabilities.isWebGL2 ? 4 : 0,
       });
       this.composer = new EffectComposer(this.renderer, rt);
-      this.composer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+      this.composer.setPixelRatio(dpr);
       this.composer.addPass(new RenderPass(this.scene, this.camera));
       this.bloomPass = new UnrealBloomPass(
         new THREE.Vector2(w, h),
@@ -240,7 +263,26 @@ export class GameEngine {
         0.92  // high threshold so only bright HDR emitters glow!
       );
       this.composer.addPass(this.bloomPass);
-      // Saturation/contrast grade in linear HDR, before tone mapping (fixes washed-out look)
+      // Speed motion blur: cheap 5-tap radial streak toward the vanishing point, scales with run speed
+      this.blurPass = new ShaderPass({
+        uniforms: { tDiffuse: { value: null }, uStrength: { value: 0 } },
+        vertexShader: `varying vec2 vUv;
+          void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+        fragmentShader: `uniform sampler2D tDiffuse; uniform float uStrength; varying vec2 vUv;
+          void main() {
+            vec4 c = texture2D(tDiffuse, vUv);
+            if (uStrength < 0.0008) { gl_FragColor = c; return; }
+            vec2 dir = vUv - vec2(0.5, 0.47);
+            float w = smoothstep(0.22, 0.72, length(dir));
+            vec4 sum = c;
+            for (int i = 1; i <= 5; i++) {
+              sum += texture2D(tDiffuse, vUv - dir * uStrength * w * float(i) * 0.4);
+            }
+            gl_FragColor = sum / 6.0;
+          }`,
+      });
+      this.composer.addPass(this.blurPass);
+      // Saturation/contrast grade + subtle cinematic vignette before tone mapping
       this.gradePass = new ShaderPass({
         uniforms: {
           tDiffuse: { value: null },
@@ -255,15 +297,22 @@ export class GameEngine {
             float l = dot(c.rgb, vec3(0.2126, 0.7152, 0.0722));
             vec3 col = mix(vec3(l), c.rgb, saturation);
             col = (col - 0.18) * contrast + 0.18;
-            gl_FragColor = vec4(max(col, 0.0), c.a);
+            float dist = length((vUv - vec2(0.5)) * vec2(1.12, 1.05));
+            float vig = 1.0 - smoothstep(0.52, 0.96, dist) * 0.11;
+            gl_FragColor = vec4(max(col * vig, 0.0), c.a);
           }`,
       });
       this.composer.addPass(this.gradePass);
       this.composer.addPass(new OutputPass());
+      // Perceptual sRGB SMAA edge anti-aliasing after tone mapping
+      this.smaaPass = new SMAAPass(Math.round(w * dpr), Math.round(h * dpr));
+      this.composer.addPass(this.smaaPass);
     } catch {
       this.composer = null;
       this.bloomPass = null;
       this.gradePass = null;
+      this.smaaPass = null;
+      this.blurPass = null;
     }
 
     this.courier = new CourierMesh(
@@ -298,6 +347,7 @@ export class GameEngine {
     this.scene.add(this.chaser.root);
 
     this.input = new InputController(canvas, (action) => this.handleAction(action));
+    this.currentCity = getCityById(this.store.state.equippedCity);
 
     this.applyWorldTheme(WORLD_THEMES[this.getShowcaseWorld()]);
     this.handleResize = this.handleResize.bind(this);
@@ -314,8 +364,12 @@ export class GameEngine {
 
   attachAssets(assets: AssetLibrary): void {
     this.worldBuilder.attachAssets(assets);
-    this.courier.attachAssets(assets, getSkinById(this.store.state.equippedSkin));
-    this.chaser.attachAssets(assets);
+    this.courier.attachAssets(
+      assets,
+      getSkinById(this.store.state.equippedSkin),
+      getCharacterById(this.store.state.equippedCharacter)
+    );
+    this.chaser.attachAssets(assets, this.textures.getShadowDiscTexture());
     this.applyWorldTheme(this.currentTheme, this.currentPreset.id);
   }
 
@@ -354,6 +408,18 @@ export class GameEngine {
     this.sun.intensity = preset.sunIntensity;
     this.sun.position.set(preset.sunPosition[0], preset.sunPosition[1], preset.sunPosition[2]);
 
+    // Subtle rim light tinted per time of day
+    if (tod === 'night') {
+      this.rimLight.color.setHex(0x7dd3fc);
+      this.rimLight.intensity = 0.95;
+    } else if (tod === 'sunset') {
+      this.rimLight.color.setHex(0xff9d5c);
+      this.rimLight.intensity = 1.15;
+    } else {
+      this.rimLight.color.setHex(0xfff1d6);
+      this.rimLight.intensity = 0.85;
+    }
+
     // Position visible Sun / Moon disc far behind skyline along light direction
     const lVec = new THREE.Vector3(...preset.sunPosition).normalize();
     this.celestialDisc.position.set(lVec.x * 65, Math.max(10, lVec.y * 55), -110);
@@ -373,7 +439,16 @@ export class GameEngine {
 
     worldCurveUniforms.uCurveY.value = theme.curveYBase;
     this.particles.setRain(theme.hasRain);
-    this.worldBuilder.buildEnvironment(theme, preset);
+    this.worldBuilder.buildEnvironment(theme, preset, this.currentCity);
+  }
+
+  setCity(cityId: CityId): void {
+    this.currentCity = getCityById(cityId);
+    this.applyWorldTheme(this.currentTheme, this.currentPreset.id);
+  }
+
+  previewCity(cityId: CityId): void {
+    this.worldBuilder.buildEnvironment(this.currentTheme, this.currentPreset, getCityById(cityId));
   }
 
   setTimeOfDayMode(mode: TimeOfDayMode): void {
@@ -386,6 +461,13 @@ export class GameEngine {
     this.courier.applySkin(getSkinById(skinId));
   }
 
+  setCharacter(charId: CharacterId): void {
+    this.courier.setCharacter(
+      getCharacterById(charId),
+      getSkinById(this.store.state.equippedSkin)
+    );
+  }
+
   previewWorld(worldId: 1 | 2 | 3 | 4 | 5): void {
     this.applyWorldTheme(WORLD_THEMES[worldId]);
   }
@@ -393,7 +475,7 @@ export class GameEngine {
   setPhase(phase: GamePhase): void {
     this.phase = phase;
     this.input.setEnabled(phase === 'playing');
-    if (phase === 'title' || phase === 'map' || phase === 'shop') {
+    if (phase === 'title' || phase === 'map' || phase === 'cities' || phase === 'shop') {
       this.audio.stopMusic();
       this.chaser.root.visible = false;
       this.courier.setPowerupVisuals(false, false);
@@ -403,6 +485,7 @@ export class GameEngine {
       this.courier.root.position.set(0, 0, 0);
       this.courier.shadow.position.set(0, 0.03, 0);
       if (phase === 'title') {
+        this.currentCity = getCityById(this.store.state.equippedCity);
         this.applyWorldTheme(WORLD_THEMES[this.getShowcaseWorld()]);
       }
       this.worldBuilder.clearLevel();
@@ -418,7 +501,7 @@ export class GameEngine {
     this.currentConfig = layout.config;
     this.applyWorldTheme(WORLD_THEMES[layout.config.world], this.resolveTimeOfDay(layout.config.defaultTimeOfDay));
 
-    const built = this.worldBuilder.populateLevel(layout, this.currentTheme, this.currentPreset);
+    const built = this.worldBuilder.populateLevel(layout, this.currentTheme, this.currentPreset, this.currentCity);
     this.obstacles = built.obstacles;
     this.pickups = built.pickups;
     this.clearJetpackCoins();
@@ -623,6 +706,7 @@ export class GameEngine {
       const dt = Math.min(0.05, Math.max(0.001, (now - this.lastFrameTime) / 1000));
       this.lastFrameTime = now;
       this.update(dt);
+      this.applyBlur(dt);
       if (this.composer) {
         this.composer.render();
       } else {
@@ -632,14 +716,22 @@ export class GameEngine {
     this.rafId = requestAnimationFrame(tick);
   }
 
+  private applyBlur(dt: number): void {
+    this.blurStrength = THREE.MathUtils.damp(this.blurStrength, this.blurTarget, 6, dt);
+    if (this.blurPass) this.blurPass.uniforms.uStrength.value = this.blurStrength;
+  }
+
   private update(dt: number): void {
     this.animTime += dt;
+    this.worldBuilder.updateAmbient(this.animTime);
+    windUniforms.uWindTime.value = this.animTime;
+    this.blurTarget = 0;
 
     // Gentle living horizon sway
     worldCurveUniforms.uCurveX.value =
       Math.sin(this.animTime * 0.22) * this.currentTheme.curveXAmplitude;
 
-    if (this.phase === 'title' || this.phase === 'map' || this.phase === 'shop') {
+    if (this.phase === 'title' || this.phase === 'map' || this.phase === 'cities' || this.phase === 'shop') {
       // Smooth live showcase scene behind menu
       this.worldBuilder.updateEnvironmentScroll((this.animTime * 7.5) % 200);
       this.particles.update(dt);
@@ -654,15 +746,21 @@ export class GameEngine {
 
       if (this.phase === 'shop') {
         this.courier.root.rotation.y = Math.sin(this.animTime * 0.8) * 0.42 + Math.PI * 0.86;
-        this.camera.position.lerp(new THREE.Vector3(0.28, 1.55, 5.1), Math.min(1, dt * 6));
+        this._camGoal.set(0.28, 1.55, 5.1);
+        this.camera.position.x = THREE.MathUtils.damp(this.camera.position.x, this._camGoal.x, 6, dt);
+        this.camera.position.y = THREE.MathUtils.damp(this.camera.position.y, this._camGoal.y, 6, dt);
+        this.camera.position.z = THREE.MathUtils.damp(this.camera.position.z, this._camGoal.z, 6, dt);
         this.camera.lookAt(0, 0.05, 0);
       } else {
         this.courier.root.rotation.y = Math.sin(this.animTime * 0.55) * 0.14;
         const camX = Math.sin(this.animTime * 0.35) * 0.95;
-        this.camera.position.lerp(new THREE.Vector3(camX, 3.1, 6.6), Math.min(1, dt * 5));
+        this._camGoal.set(camX, 3.1, 6.6);
+        this.camera.position.x = THREE.MathUtils.damp(this.camera.position.x, this._camGoal.x, 5, dt);
+        this.camera.position.y = THREE.MathUtils.damp(this.camera.position.y, this._camGoal.y, 5, dt);
+        this.camera.position.z = THREE.MathUtils.damp(this.camera.position.z, this._camGoal.z, 5, dt);
         this.camera.lookAt(0, 1.15, -6);
       }
-      this.camera.fov = THREE.MathUtils.lerp(this.camera.fov, 60, dt * 4);
+      this.camera.fov = THREE.MathUtils.damp(this.camera.fov, 60, 4, dt);
       this.camera.updateProjectionMatrix();
       return;
     }
@@ -685,7 +783,9 @@ export class GameEngine {
       });
       this.courier.root.rotation.y = Math.PI + Math.sin(this.victoryTime * 1.2) * 0.25;
       const vx = Math.sin(this.victoryTime * 0.7) * 2.8;
-      this.camera.position.lerp(new THREE.Vector3(vx, 3.1, 6.2), Math.min(1, dt * 4));
+      this.camera.position.x = THREE.MathUtils.damp(this.camera.position.x, vx, 4, dt);
+      this.camera.position.y = THREE.MathUtils.damp(this.camera.position.y, 3.1, 4, dt);
+      this.camera.position.z = THREE.MathUtils.damp(this.camera.position.z, 6.2, 4, dt);
       this.camera.lookAt(0, 1.5, 0);
       return;
     }
@@ -702,7 +802,9 @@ export class GameEngine {
           yOffset: 0,
         });
         this.chaser.root.visible = false;
-        this.camera.position.lerp(new THREE.Vector3(this.playerX * 0.5, 3.6, 6.8), dt * 4);
+        this.camera.position.x = THREE.MathUtils.damp(this.camera.position.x, this.playerX * 0.5, 4, dt);
+        this.camera.position.y = THREE.MathUtils.damp(this.camera.position.y, 3.6, 4, dt);
+        this.camera.position.z = THREE.MathUtils.damp(this.camera.position.z, 6.8, 4, dt);
         this.camera.lookAt(this.playerX, 1.1, -1);
       } else {
         this.courier.update(dt, {
@@ -713,8 +815,13 @@ export class GameEngine {
           yOffset: 0,
         });
         this.chaser.update(dt, 1);
-        this.chaser.root.position.lerp(new THREE.Vector3(this.playerX, 0, 1.7), dt * 6);
-        this.camera.position.lerp(new THREE.Vector3(this.playerX * 0.5, 4.4, 7.8), dt * 4);
+        this._chaserGoal.set(this.playerX, 0, 1.7);
+        this.chaser.root.position.x = THREE.MathUtils.damp(this.chaser.root.position.x, this._chaserGoal.x, 6, dt);
+        this.chaser.root.position.y = THREE.MathUtils.damp(this.chaser.root.position.y, this._chaserGoal.y, 6, dt);
+        this.chaser.root.position.z = THREE.MathUtils.damp(this.chaser.root.position.z, this._chaserGoal.z, 6, dt);
+        this.camera.position.x = THREE.MathUtils.damp(this.camera.position.x, this.playerX * 0.5, 4, dt);
+        this.camera.position.y = THREE.MathUtils.damp(this.camera.position.y, 4.4, 4, dt);
+        this.camera.position.z = THREE.MathUtils.damp(this.camera.position.z, 7.8, 4, dt);
         this.camera.lookAt(this.playerX, 1.1, -1);
       }
       return;
@@ -729,7 +836,7 @@ export class GameEngine {
       THREE.MathUtils.lerp(this.currentConfig.baseSpeed, this.currentConfig.maxSpeed, progress) +
       (this.powerups.jetpack > 0 ? 7.5 : 0) +
       (this.powerups.hoverboard > 0 ? 2.5 : 0);
-    this.speed = THREE.MathUtils.lerp(this.speed, targetSpeed, Math.min(1, dt * 3));
+    this.speed = THREE.MathUtils.damp(this.speed, targetSpeed, 3, dt);
 
     const prevDist = this.distanceRun;
     this.distanceRun += this.speed * dt;
@@ -757,10 +864,11 @@ export class GameEngine {
     this.stumbleTimer = Math.max(0, this.stumbleTimer - dt);
     this.chaserTimer = Math.max(0, this.chaserTimer - dt);
     if (this.chaserTimer === 0) this.hasStumbled = false;
-    this.chaserProximity = THREE.MathUtils.lerp(
+    this.chaserProximity = THREE.MathUtils.damp(
       this.chaserProximity,
       this.chaserTimer > 0 ? 0.92 : 0.0,
-      Math.min(1, dt * 2.8)
+      2.8,
+      dt
     );
     this.comboTimer = Math.max(0, this.comboTimer - dt);
     if (this.comboTimer === 0) this.combo = 0;
@@ -772,10 +880,11 @@ export class GameEngine {
         this.lightningTimer = 4.5 + Math.random() * 6.5;
         this.ambient.intensity = 2.6;
       } else {
-        this.ambient.intensity = THREE.MathUtils.lerp(
+        this.ambient.intensity = THREE.MathUtils.damp(
           this.ambient.intensity,
           this.currentPreset.ambientIntensity,
-          Math.min(1, dt * 8)
+          8,
+          dt
         );
       }
     }
@@ -786,10 +895,10 @@ export class GameEngine {
       this.nightRimLight.position.set(this.playerX > 0 ? 3.2 : -3.2, 4.4, polePassZ);
     }
 
-    // Lane lerp & roll timer
+    // Smooth frame-rate-independent sub-pixel lane damping
     const targetX = LANE_POSITIONS[this.lane];
+    this.playerX = THREE.MathUtils.damp(this.playerX, targetX, 18, dt);
     const laneDelta = targetX - this.playerX;
-    this.playerX += laneDelta * Math.min(1, dt * 18);
     this.rollTimer = Math.max(0, this.rollTimer - dt);
 
     // Shift world relative to player (player sits at z=0)
@@ -825,7 +934,7 @@ export class GameEngine {
 
     // Vertical physics (Jetpack vs normal jump/gravity)
     if (this.powerups.jetpack > 0) {
-      this.playerY = THREE.MathUtils.lerp(this.playerY, JETPACK_HEIGHT, Math.min(1, dt * 6));
+      this.playerY = THREE.MathUtils.damp(this.playerY, JETPACK_HEIGHT, 6, dt);
       this.playerVy = 0;
       if (Math.random() < 0.7) {
         this.particles.burst(this.playerX - 0.42, this.playerY + 0.7, 0.55, 0xff7b00, 1, 2.5, -2, 0.9, 0.24);
@@ -868,7 +977,7 @@ export class GameEngine {
     // Position chaser behind courier (clearly framed with both Officer and Husky visible!)
     const chaserZ = THREE.MathUtils.lerp(11.0, 3.7, this.chaserProximity);
     this.chaser.root.position.set(
-      THREE.MathUtils.lerp(this.chaser.root.position.x, this.playerX, dt * 6),
+      THREE.MathUtils.damp(this.chaser.root.position.x, this.playerX, 6, dt),
       0,
       chaserZ
     );
@@ -894,6 +1003,7 @@ export class GameEngine {
                 ? 'hoverboard'
                 : 'run';
     const speedRatio = THREE.MathUtils.clamp((this.speed - 16) / 22, 0, 1);
+    this.blurTarget = 0.006 + speedRatio * 0.014 + (this.powerups.jetpack > 0 ? 0.008 : 0) + (this.powerups.hoverboard > 0 ? 0.004 : 0);
     this.courier.update(dt, {
       mode,
       time: this.animTime,
@@ -910,8 +1020,8 @@ export class GameEngine {
       shakeX = (Math.random() - 0.5) * this.shakeMagnitude;
       shakeY = (Math.random() - 0.5) * this.shakeMagnitude;
     }
-    this.landingDip = THREE.MathUtils.lerp(this.landingDip, 0, Math.min(1, dt * 11));
-    this.strideKick = THREE.MathUtils.lerp(this.strideKick, 0, Math.min(1, dt * 16));
+    this.landingDip = THREE.MathUtils.damp(this.landingDip, 0, 11, dt);
+    this.strideKick = THREE.MathUtils.damp(this.strideKick, 0, 16, dt);
     this.nearMissBoost = Math.max(0, this.nearMissBoost - dt);
 
     const grounded = this.powerups.jetpack <= 0 && this.playerY <= this.groundY + 0.12 && this.rollTimer <= 0;
@@ -920,17 +1030,18 @@ export class GameEngine {
     const camTargetX = this.playerX * 0.62;
     const camTargetY = 4.45 + this.playerY * 0.66 - this.landingDip - this.strideKick + strideBob;
     const camTargetZ = 8.15 + (this.powerups.jetpack > 0 ? 1.5 : 0);
-    this.camera.position.x = THREE.MathUtils.lerp(this.camera.position.x, camTargetX, Math.min(1, dt * 8)) + shakeX;
-    this.camera.position.y = THREE.MathUtils.lerp(this.camera.position.y, camTargetY, Math.min(1, dt * 9)) + shakeY;
-    this.camera.position.z = THREE.MathUtils.lerp(this.camera.position.z, camTargetZ, Math.min(1, dt * 5));
-    this.camera.lookAt(this.playerX * 0.45, 1.52 + this.playerY * 0.6, -10.5);
+    this.camera.position.x = THREE.MathUtils.damp(this.camera.position.x, camTargetX, 8, dt) + shakeX;
+    this.camera.position.y = THREE.MathUtils.damp(this.camera.position.y, camTargetY, 9, dt) + shakeY;
+    this.camera.position.z = THREE.MathUtils.damp(this.camera.position.z, camTargetZ, 5, dt);
+    this._lookGoal.set(this.playerX * 0.45, 1.52 + this.playerY * 0.6, -10.5);
+    this.camera.lookAt(this._lookGoal);
 
     // Subtle Dutch-tilt bank into lane swaps for authentic kinetic running feel
     const targetBank = THREE.MathUtils.clamp(-laneDelta * 0.022, -0.045, 0.045);
-    this.camera.rotation.z = THREE.MathUtils.lerp(this.camera.rotation.z, targetBank, Math.min(1, dt * 12));
+    this.camera.rotation.z = THREE.MathUtils.damp(this.camera.rotation.z, targetBank, 12, dt);
 
     const targetFov = 61 + speedRatio * 10 + (this.powerups.jetpack > 0 ? 7 : 0) + (this.nearMissBoost > 0 ? 3.5 : 0);
-    this.camera.fov = THREE.MathUtils.lerp(this.camera.fov, targetFov, Math.min(1, dt * 5));
+    this.camera.fov = THREE.MathUtils.damp(this.camera.fov, targetFov, 5, dt);
     this.camera.updateProjectionMatrix();
 
     // Check finish line! Must collect all target parcels to advance.
@@ -1178,8 +1289,8 @@ export class GameEngine {
         pk.magnetized = true;
       }
       if (pk.magnetized) {
-        pk.mesh.position.x = THREE.MathUtils.lerp(pk.mesh.position.x, this.playerX, Math.min(1, dt * 16));
-        pk.mesh.position.y = THREE.MathUtils.lerp(pk.mesh.position.y, this.playerY + 1.0, Math.min(1, dt * 16));
+        pk.mesh.position.x = THREE.MathUtils.damp(pk.mesh.position.x, this.playerX, 16, dt);
+        pk.mesh.position.y = THREE.MathUtils.damp(pk.mesh.position.y, this.playerY + 1.0, 16, dt);
         const dx = Math.abs(pk.mesh.position.x - this.playerX);
         if (dx < 1.45 && Math.abs(relZ) < 2.8) {
           this.collectPickup(pk, mult);
@@ -1274,14 +1385,24 @@ export class GameEngine {
     };
   }
 
+  private getTargetDpr(): number {
+    return Math.min(window.devicePixelRatio || 1, 3);
+  }
+
   private handleResize(): void {
     const w = Math.max(1, this.canvas.clientWidth || window.innerWidth);
     const h = Math.max(1, this.canvas.clientHeight || window.innerHeight);
+    const dpr = this.getTargetDpr();
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
+    this.renderer.setPixelRatio(dpr);
     this.renderer.setSize(w, h, false);
     if (this.composer) {
+      this.composer.setPixelRatio(dpr);
       this.composer.setSize(w, h);
+    }
+    if (this.smaaPass) {
+      this.smaaPass.setSize(Math.round(w * dpr), Math.round(h * dpr));
     }
   }
 

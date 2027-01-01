@@ -55,9 +55,64 @@ export type UpgradeKey = 'magnet' | 'hoverboard' | 'jetpack' | 'multiplier';
 
 export type SkinId = 'classic' | 'midnight' | 'golden' | 'cyber' | 'arctic';
 
+export type CharacterGender = 'male' | 'female';
+
+export type CharacterId = 'leo' | 'maya' | 'zoe' | 'marcus' | 'aria' | 'kai';
+
+export interface CharacterDef {
+  id: CharacterId;
+  name: string;
+  gender: CharacterGender;
+  role: string;
+  cost: number;
+  bodyKey: 'courier_body' | 'courier_female';
+  hairKey:
+    | 'courier_hair'
+    | 'courier_hair_parted'
+    | 'courier_hair_buns'
+    | 'courier_hair_long'
+    | 'courier_hair_buzzed_female';
+  beardKey?: 'courier_hair_beard';
+  hairColor: number;
+  showCap: boolean;
+  swatchCss: string;
+}
+
+export type CityId = 'mumbai' | 'pune' | 'nashik' | 'nagpur';
+
+export interface CityDef {
+  id: CityId;
+  name: string;
+  stateTag: string;
+  subtitle: string;
+  badgeIcon: string;
+  cost: number;
+  unlockLevel: number;
+  swatchCss: string;
+  accentHex: string;
+  roadEdgeColor: string;
+  roadStripeColor: string;
+  curbColorA: string;
+  curbColorB: string;
+  sidewalkColor: string;
+  lightGlowHex: string;
+  hasLanternArches?: boolean;
+  lanternColors?: [number, number];
+  hasMountains?: boolean;
+  tallSkyline?: boolean;
+  buildings: string[];
+  landmarkKey: string;
+  landmarkHeight: number;
+  trees: string[];
+  treeHeight: number;
+  sideProps: string[];
+  streetLightKey: 'prop_streetlight' | 'prop_streetlight_double';
+}
+
 export type GamePhase =
   | 'title'
   | 'map'
+  | 'cities'
   | 'shop'
   | 'playing'
   | 'paused'
@@ -186,6 +241,10 @@ export interface SaveData {
   upgrades: Record<UpgradeKey, number>;
   ownedSkins: SkinId[];
   equippedSkin: SkinId;
+  ownedCharacters: CharacterId[];
+  equippedCharacter: CharacterId;
+  ownedCities: CityId[];
+  equippedCity: CityId;
   settings: SettingsData;
   tutorialSeen: boolean;
 }

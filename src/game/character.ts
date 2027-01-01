@@ -2,7 +2,8 @@ import * as THREE from 'three';
 import type { AssetLibrary } from './assets';
 import { HumanRig, type OutfitStyle } from './human';
 import { applyCurvedWorld } from './shader';
-import type { SkinDef } from './types';
+import type { CharacterDef, SkinDef } from './types';
+import { CHARACTERS } from './worlds';
 
 export interface CourierAnimState {
   mode: 'idle' | 'run' | 'jump' | 'roll' | 'jetpack' | 'hoverboard' | 'stumble' | 'victory' | 'crash';
@@ -28,15 +29,19 @@ function roundedBoxShape(w: number, h: number, r: number): THREE.Shape {
   return s;
 }
 
-function courierStyle(skin: SkinDef): OutfitStyle {
+function courierStyle(skin: SkinDef, char: CharacterDef): OutfitStyle {
   return {
     jacket: skin.jacket,
     pants: skin.pants,
     shoes: skin.sneakers,
     cap: skin.cap,
-    hair: 0x4a3120,
+    hair: char.hairColor,
     stripe: 0xe8eef5,
     pack: { color: skin.pack, glow: skin.packGlow },
+    bodyKey: char.bodyKey,
+    hairKey: char.hairKey,
+    beardKey: char.beardKey,
+    showCap: char.showCap,
   };
 }
 
@@ -59,6 +64,10 @@ export class CourierMesh {
   public onFootfall: ((side: 'l' | 'r') => void) | null = null;
 
   private rig: HumanRig | null = null;
+  private assets: AssetLibrary | null = null;
+  private currentSkin: SkinDef;
+  private currentChar: CharacterDef = CHARACTERS[0];
+  private jetpackOn = false;
   private readonly hoverboardGroup = new THREE.Group();
   private prevMode: CourierAnimState['mode'] = 'idle';
   private modeTime = 0;
@@ -67,7 +76,8 @@ export class CourierMesh {
   private night = false;
   private bank = 0;
 
-  constructor(_skin: SkinDef, shadowTex: THREE.Texture) {
+  constructor(skin: SkinDef, shadowTex: THREE.Texture) {
+    this.currentSkin = skin;
     this.root.add(this.body);
 
     const boardGeo = new THREE.ExtrudeGeometry(roundedBoxShape(0.68, 1.56, 0.32), {
@@ -107,10 +117,34 @@ export class CourierMesh {
     this.shadow.position.y = 0.02;
   }
 
-  attachAssets(assets: AssetLibrary, skin: SkinDef): void {
-    if (this.rig) return;
+  attachAssets(assets: AssetLibrary, skin: SkinDef, char: CharacterDef): void {
+    this.assets = assets;
+    this.currentSkin = skin;
+    this.currentChar = char;
+    this.rebuildRig();
+  }
+
+  setCharacter(char: CharacterDef, skin: SkinDef): void {
+    const changed = char.id !== this.currentChar.id;
+    this.currentChar = char;
+    this.currentSkin = skin;
+    if (!this.assets) return;
+    if (changed || !this.rig) {
+      this.rebuildRig();
+    } else {
+      this.rig.setStyle(courierStyle(skin, char));
+    }
+  }
+
+  private rebuildRig(): void {
+    if (!this.assets) return;
+    if (this.rig) {
+      this.body.remove(this.rig.root);
+      this.rig.dispose();
+      this.rig = null;
+    }
     try {
-      this.rig = new HumanRig(assets, courierStyle(skin));
+      this.rig = new HumanRig(this.assets, courierStyle(this.currentSkin, this.currentChar));
     } catch (err) {
       console.warn('[CourierMesh] could not build rig', err);
       return;
@@ -119,12 +153,14 @@ export class CourierMesh {
       if (this.prevMode === 'run' && this.landTimer <= 0) this.onFootfall?.(side);
     };
     this.rig.setNight(this.night);
+    if (this.rig.pack) this.rig.pack.jetpack.visible = this.jetpackOn;
     this.body.add(this.rig.root);
     this.rig.play(this.prevMode === 'idle' ? 'idle' : 'sprint', { fade: 0.01 });
   }
 
   applySkin(skin: SkinDef): void {
-    this.rig?.setStyle(courierStyle(skin));
+    this.currentSkin = skin;
+    this.rig?.setStyle(courierStyle(skin, this.currentChar));
   }
 
   setNightMode(isNight: boolean): void {
@@ -133,6 +169,7 @@ export class CourierMesh {
   }
 
   setPowerupVisuals(jetpack: boolean, hoverboard: boolean): void {
+    this.jetpackOn = jetpack;
     if (this.rig?.pack) this.rig.pack.jetpack.visible = jetpack;
     this.hoverboardGroup.visible = hoverboard;
   }
@@ -200,18 +237,20 @@ export class CourierMesh {
     this.drive(state, dt);
     this.rig?.update(dt);
 
-    // Lean and turn into lane changes so swipes feel immediate.
-    this.bank = THREE.MathUtils.lerp(this.bank, state.laneTilt, Math.min(1, dt * 14));
+    // Lean and turn into lane changes with exact frame-rate-independent damping.
+    this.bank = THREE.MathUtils.damp(this.bank, state.laneTilt, 14, dt);
     this.body.rotation.z = -this.bank * 0.15;
-    this.body.rotation.y = THREE.MathUtils.lerp(
+    this.body.rotation.y = THREE.MathUtils.damp(
       this.body.rotation.y,
       state.mode === 'hoverboard' ? 0.38 : -this.bank * 0.22,
-      Math.min(1, dt * 12)
+      12,
+      dt
     );
-    this.body.rotation.x = THREE.MathUtils.lerp(
+    this.body.rotation.x = THREE.MathUtils.damp(
       this.body.rotation.x,
       state.mode === 'jetpack' ? -0.5 : state.mode === 'run' ? 0.04 * state.speedRatio : 0,
-      Math.min(1, dt * 10)
+      10,
+      dt
     );
     this.body.position.y = state.mode === 'hoverboard' ? 0.2 + Math.sin(state.time * 6) * 0.03 : 0;
 
@@ -232,7 +271,7 @@ export class ChaserGroup {
   private huskyMixer: THREE.AnimationMixer | null = null;
   private attached = false;
 
-  attachAssets(assets: AssetLibrary): void {
+  attachAssets(assets: AssetLibrary, shadowTex?: THREE.Texture): void {
     if (this.attached) return;
     this.attached = true;
 
@@ -241,6 +280,15 @@ export class ChaserGroup {
       this.officer.root.position.x = 0.85; // keeps the officer off the courier's lane line
       this.officer.play('sprint', { speed: 1.12, fade: 0.01 });
       this.root.add(this.officer.root);
+      if (shadowTex) {
+        const s = new THREE.Mesh(
+          new THREE.PlaneGeometry(1.25, 1.25),
+          new THREE.MeshBasicMaterial({ map: shadowTex, transparent: true, depthWrite: false, opacity: 0.44 })
+        );
+        s.rotation.x = -Math.PI / 2;
+        s.position.set(0.85, 0.025, 0);
+        this.root.add(s);
+      }
     } catch (err) {
       console.warn('[ChaserGroup] could not build officer', err);
     }
@@ -257,6 +305,15 @@ export class ChaserGroup {
         act.play();
       }
       this.root.add(husky);
+      if (shadowTex) {
+        const hs = new THREE.Mesh(
+          new THREE.PlaneGeometry(0.95, 1.25),
+          new THREE.MeshBasicMaterial({ map: shadowTex, transparent: true, depthWrite: false, opacity: 0.42 })
+        );
+        hs.rotation.x = -Math.PI / 2;
+        hs.position.set(-0.9, 0.025, -1.4);
+        this.root.add(hs);
+      }
     }
   }
 

@@ -20,6 +20,15 @@ export interface OutfitStyle {
   stripe: number; // reflective / hi-vis trim
   pack: { color: number; glow: number } | null;
   officer?: boolean; // hi-vis vest instead of trim bands
+  bodyKey?: 'courier_body' | 'courier_female';
+  hairKey?:
+    | 'courier_hair'
+    | 'courier_hair_parted'
+    | 'courier_hair_buns'
+    | 'courier_hair_long'
+    | 'courier_hair_buzzed_female';
+  beardKey?: 'courier_hair_beard';
+  showCap?: boolean;
 }
 
 export type ClipName =
@@ -219,7 +228,7 @@ const SHELL_DISCARD: Record<ShellKind, string> = {
     if (vRegB.z > 0.42 || vRegB.y > 0.45) discard;
     if (armW < 0.5 && vRest.y < uHemY) discard;
     if (armW >= 0.5 && abs(vRest.x) > uWristX) discard;
-    if (vRest.y > uNeckY + 0.008 && length(vec2(vRest.x, vRest.z + 0.022)) < 0.072) discard;
+    if (vRest.y > uNeckY + 0.008 && length(vec2(vRest.x, vRest.z + uNeckZ)) < uNeckCutR) discard;
     if (uVest > 0.5) {
       sMask = armW < 0.5 ? 1.0 : 0.0;
     } else {
@@ -233,9 +242,9 @@ const SHELL_DISCARD: Record<ShellKind, string> = {
       logo = step(abs(vRest.x - uLogoPos.x) + abs(vRest.y - uLogoPos.y), 0.024);
     }
     // Skinned backpack straps wrap continuously over shoulders without arm-weight clipping
-    if (uPackStraps > 0.5 && vRest.y > uHemY + 0.08 && abs(vRest.x) < 0.16) {
+    if (uPackStraps > 0.5 && vRest.y > uHemY + 0.08 && abs(vRest.x) < uStrapRange.y + 0.03) {
       float sx = abs(vRest.x);
-      strap = step(0.092, sx) * step(sx, 0.13);
+      strap = step(uStrapRange.x, sx) * step(sx, uStrapRange.y);
     }`,
   pants: `
     float sMask = 0.0; float dark = 0.0; float zip = 0.0; float logo = 0.0; float strap = 0.0;
@@ -299,11 +308,16 @@ function createShellMaterial(kind: ShellKind, color: number, stripe: number, thi
     uBandA: { value: new THREE.Vector4(0, 0, 0, 0) },
     uArmBand: { value: new THREE.Vector2(0, 0) },
     uNeckY: { value: 1.5 },
+    uNeckZ: { value: 0.022 },
+    uNeckCutR: { value: 0.072 },
+    uStrapRange: { value: new THREE.Vector2(0.092, 0.13) },
     uCuffX: { value: 0.6 },
     uWristX: { value: 0.69 },
     uPackStraps: { value: 0 },
     uLogoPos: { value: new THREE.Vector2(0.095, 1.38) },
     uAccent: { value: new THREE.Color(0xff5a2a) },
+    uFlare: { value: 0 },
+    uFlareTop: { value: 1.2 },
   };
   material.customProgramCacheKey = () => `dropdash_shell_${kind}`;
   material.onBeforeCompile = (sh) => {
@@ -314,13 +328,16 @@ function createShellMaterial(kind: ShellKind, color: number, stripe: number, thi
         `#include <common>
          attribute vec4 aRegA; attribute vec4 aRegB;
          varying vec4 vRegA; varying vec4 vRegB; varying vec3 vRest;
-         uniform float uThick;`
+         uniform float uThick; uniform float uFlare; uniform float uFlareTop; uniform float uHemY;`
       )
       .replace(
         '#include <begin_vertex>',
         `#include <begin_vertex>
          vRegA = aRegA; vRegB = aRegB; vRest = position;
-         transformed += normalize(normal) * uThick;`
+         transformed += normalize(normal) * uThick;
+         ${kind === 'jacket' ? `float hf = clamp((uFlareTop - position.y) / max(0.05, uFlareTop - uHemY), 0.0, 1.0);
+         hf = hf * hf * step(0.6, aRegA.x);
+         transformed.xz += normalize(normal.xz + vec2(0.0001)) * hf * uFlare;` : ''}`
       );
     sh.fragmentShader = sh.fragmentShader
       .replace(
@@ -330,7 +347,8 @@ function createShellMaterial(kind: ShellKind, color: number, stripe: number, thi
          uniform vec3 uStripe; uniform float uGlow;
          uniform float uHemY; uniform float uWaistY; uniform float uCuffY; uniform float uAnkleY;
          uniform float uVest; uniform vec4 uBandA; uniform vec2 uArmBand;
-         uniform float uNeckY; uniform float uCuffX; uniform float uWristX; uniform float uPackStraps;
+         uniform float uNeckY; uniform float uNeckZ; uniform float uNeckCutR;
+         uniform vec2 uStrapRange; uniform float uCuffX; uniform float uWristX; uniform float uPackStraps;
          uniform vec2 uLogoPos; uniform vec3 uAccent;`
       )
       .replace('#include <clipping_planes_fragment>', `#include <clipping_planes_fragment>\n${SHELL_DISCARD[kind]}`)
@@ -471,6 +489,27 @@ export class HumanRig {
   public readonly root = new THREE.Group();
   public readonly mixer: THREE.AnimationMixer;
   public pack: BackpackParts | null = null;
+  // Secondary-motion spring for the delivery backpack (lags behind jumps, lane swaps and landings)
+  private packBaseQuat = new THREE.Quaternion();
+  private packBasePos = new THREE.Vector3();
+  private packPitch = 0;
+  private packPitchV = 0;
+  private packRoll = 0;
+  private packRollV = 0;
+  private packBob = 0;
+  private packBobV = 0;
+  private prevRootPos = new THREE.Vector3();
+  private prevRootVel = new THREE.Vector3();
+  private hasPrevRoot = false;
+  private jacketU: ShellUniforms | null = null;
+  private flare = 0.004;
+  private flareV = 0;
+  private hairMesh: THREE.Mesh | null = null;
+  private hairBaseQuat = new THREE.Quaternion();
+  private hairPitch = 0;
+  private hairPitchV = 0;
+  private hairRoll = 0;
+  private hairRollV = 0;
   public onFootfall: ((side: 'l' | 'r') => void) | null = null;
 
   private readonly model: THREE.Group;
@@ -478,20 +517,27 @@ export class HumanRig {
   private current: THREE.AnimationAction | null = null;
   private currentName: ClipName | null = null;
   private readonly shells: { kind: ShellKind; material: THREE.MeshStandardMaterial; uniforms: ShellUniforms }[] = [];
-  private readonly capMat: THREE.MeshStandardMaterial;
+  private capMat: THREE.MeshStandardMaterial | null = null;
   private readonly sneakerUpperMat: THREE.MeshStandardMaterial;
   private readonly sneakerAccentMat: THREE.MeshStandardMaterial;
   private readonly bodyMat: THREE.MeshStandardMaterial;
   private hairMat: THREE.MeshStandardMaterial | null = null;
-  private browMat: THREE.MeshStandardMaterial | null = null;
+  private beardMat: THREE.MeshStandardMaterial | null = null;
+  private browMats: THREE.MeshStandardMaterial[] = [];
   private readonly footL: THREE.Object3D | null;
   private readonly footR: THREE.Object3D | null;
   private readonly footRestY: number;
   private footDown = { l: true, r: true };
   private readonly tmp = new THREE.Vector3();
+  private readonly tmp2 = new THREE.Vector3();
+  private readonly tmp3 = new THREE.Vector3();
+  private readonly tmpQ1 = new THREE.Quaternion();
+  private readonly tmpQ2 = new THREE.Quaternion();
+  private readonly tmpQ3 = new THREE.Quaternion();
+  private readonly tmpE = new THREE.Euler();
 
   constructor(assets: AssetLibrary, style: OutfitStyle) {
-    const src = assets.get('courier_body');
+    const src = assets.get(style.bodyKey ?? 'courier_body') ?? assets.get('courier_body');
     const animSrc = assets.get('courier_anims');
     if (!src || !animSrc) throw new Error('courier assets missing');
 
@@ -506,7 +552,7 @@ export class HumanRig {
     });
     model.updateMatrixWorld(true);
 
-    // Natural skin & eyebrows: clone materials so courier and officer stay independent.
+    // Natural skin & eyebrows: clone materials so characters and officer stay independent.
     for (const sm of skinned) {
       sm.frustumCulled = false;
       sm.castShadow = true;
@@ -519,7 +565,7 @@ export class HumanRig {
           bm.roughness = 0.8;
           bm.color.setHex(style.hair);
           sm.material = bm;
-          this.browMat = bm;
+          this.browMats.push(bm);
         } else {
           m.metalness = 0;
           m.envMapIntensity = 0.5;
@@ -568,6 +614,33 @@ export class HumanRig {
     const pelvisY = pos('pelvis').y;
     const ankleY = pos('foot_l').y;
 
+    // --- measurements for shells & props (adapts cleanly to both male and female proportions) ---
+    const posAttr = bodyMesh.geometry.getAttribute('position');
+    const regA = bodyMesh.geometry.getAttribute('aRegA');
+    const regB = bodyMesh.geometry.getAttribute('aRegB');
+    const torso = new THREE.Box3();
+    const head = new THREE.Box3();
+    const neckBox = new THREE.Box3();
+    const footBoxL = new THREE.Box3();
+    const footBoxR = new THREE.Box3();
+    const headJointY = pos('Head').y;
+    const neckJointY = pos('neck_01').y;
+    let thighMaxY = pelvisY + 0.04;
+    for (let v = 0; v < posAttr.count; v++) {
+      this.tmp.set(posAttr.getX(v), posAttr.getY(v), posAttr.getZ(v));
+      if (regA.getX(v) > 0.6) torso.expandByPoint(this.tmp);
+      if (regA.getZ(v) > 0.55) thighMaxY = Math.max(thighMaxY, this.tmp.y);
+      if (regB.getZ(v) > 0.5 && this.tmp.y > headJointY + 0.02) head.expandByPoint(this.tmp);
+      if (regB.getZ(v) > 0.4 && this.tmp.y > neckJointY - 0.02 && this.tmp.y < neckJointY + 0.035) {
+        neckBox.expandByPoint(this.tmp);
+      }
+      if (regA.getW(v) > 0.5) (this.tmp.x >= 0 ? footBoxL : footBoxR).expandByPoint(this.tmp);
+    }
+
+    const torsoWidth = Math.max(0.28, torso.max.x - torso.min.x);
+    const neckHalfW = neckBox.isEmpty() ? 0.07 : Math.max(0.055, (neckBox.max.x - neckBox.min.x) * 0.5);
+    const neckCenterZ = neckBox.isEmpty() ? -0.022 : -(neckBox.min.z + neckBox.max.z) * 0.5;
+
     // --- shell clothing ---
     const makeShell = (kind: ShellKind, color: number, stripe: number, thick: number) => {
       const { material, uniforms } = createShellMaterial(kind, color, stripe, thick);
@@ -588,15 +661,20 @@ export class HumanRig {
     const handX = Math.abs(pos('hand_l').x);
     const fore = handX - elbowX;
 
-    // Straight horizontal hem above pelvis/thigh split so jacket never dips into a V-shape
-    const hemY = Math.max(pelvisY + 0.045, 1.0);
+    // Straight horizontal hem above pelvis/thigh split for both male and female bodies
+    const hemY = Math.max(pelvisY + 0.04, thighMaxY - 0.005);
     ju.uHemY.value = hemY;
+    ju.uFlareTop.value = chestY - 0.02;
+    this.jacketU = ju;
     ju.uVest.value = style.officer ? 1 : 0;
     ju.uGlow.value = 0.0;
     ju.uPackStraps.value = style.pack ? 1 : 0;
     (ju.uAccent.value as THREE.Color).setHex(style.officer ? 0xfacc15 : style.pack?.color ?? 0xff5a2a);
-    ju.uNeckY.value = pos('neck_01').y - 0.006;
-    (ju.uLogoPos.value as THREE.Vector2).set(0.058, pos('spine_03').y + 0.025);
+    ju.uNeckY.value = neckJointY - 0.006;
+    ju.uNeckZ.value = neckCenterZ;
+    ju.uNeckCutR.value = neckHalfW * 1.05;
+    (ju.uStrapRange.value as THREE.Vector2).set(torsoWidth * 0.22, torsoWidth * 0.31);
+    (ju.uLogoPos.value as THREE.Vector2).set(torsoWidth * 0.145, pos('spine_03').y + 0.025);
     (ju.uBandA.value as THREE.Vector4).set(chestY - 0.015, chestY + 0.02, hemY + 0.055, hemY + 0.085);
     (ju.uArmBand.value as THREE.Vector2).set(elbowX + fore * 0.4, elbowX + fore * 0.4 + 0.032);
     ju.uWristX.value = handX - 0.015;
@@ -606,24 +684,8 @@ export class HumanRig {
     pu.uCuffY.value = ankleY + 0.1;
     pu.uAnkleY.value = ankleY - 0.006;
 
-    // --- measurements for props ---
-    const posAttr = bodyMesh.geometry.getAttribute('position');
-    const regA = bodyMesh.geometry.getAttribute('aRegA');
-    const regB = bodyMesh.geometry.getAttribute('aRegB');
-    const torso = new THREE.Box3();
-    const head = new THREE.Box3();
-    const footBoxL = new THREE.Box3();
-    const footBoxR = new THREE.Box3();
-    const headJointY = pos('Head').y;
-    for (let v = 0; v < posAttr.count; v++) {
-      this.tmp.set(posAttr.getX(v), posAttr.getY(v), posAttr.getZ(v));
-      if (regA.getX(v) > 0.6) torso.expandByPoint(this.tmp);
-      if (regB.getZ(v) > 0.5 && this.tmp.y > headJointY + 0.02) head.expandByPoint(this.tmp);
-      if (regA.getW(v) > 0.5) (this.tmp.x >= 0 ? footBoxL : footBoxR).expandByPoint(this.tmp);
-    }
-
     // --- hair ---
-    const hairGltf = assets.get('courier_hair');
+    const hairGltf = assets.get(style.hairKey ?? 'courier_hair') ?? assets.get('courier_hair');
     let hairBox = new THREE.Box3();
     if (hairGltf) {
       const hairMeshes: THREE.Mesh[] = [];
@@ -644,41 +706,76 @@ export class HumanRig {
         hairMat.color.setHex(style.hair);
         const mesh = new THREE.Mesh(geo, hairMat);
         mesh.castShadow = true;
+        // Scale hair slightly if head width differs between male and female base bodies
+        const hW = Math.max(0.05, head.max.x - head.min.x);
+        if (style.bodyKey === 'courier_female' && style.hairKey === 'courier_hair') {
+          mesh.scale.setScalar(hW / 0.19);
+        }
         mountOnBone(bones.get('Head') ?? model, mesh);
         this.hairMat = hairMat;
+        this.hairMesh = mesh;
+        this.hairBaseQuat.copy(mesh.quaternion);
       }
     }
 
-    // --- cap (fitted domed baseball cap tilted gently back so eyes stay clear) ---
-    this.capMat = new THREE.MeshStandardMaterial({
-      color: style.cap,
-      roughness: 0.74,
-      metalness: 0,
-      bumpMap: (sharedFabric ??= fabricTexture()),
-      bumpScale: 0.5,
-      side: THREE.DoubleSide,
-    });
-    let browTop = head.min.y + 0.06;
-    for (const sm of skinned) {
-      if (sm === bodyMesh) continue;
-      sm.geometry.computeBoundingBox();
-      browTop = Math.max(browTop, sm.geometry.boundingBox!.max.y);
+    // --- optional beard ---
+    if (style.beardKey) {
+      const beardGltf = assets.get(style.beardKey);
+      if (beardGltf) {
+        const beardMeshes: THREE.Mesh[] = [];
+        beardGltf.scene.traverse((o) => {
+          if ((o as THREE.Mesh).isMesh) beardMeshes.push(o as THREE.Mesh);
+        });
+        const beardSrc = beardMeshes[0];
+        if (beardSrc) {
+          const geo = beardSrc.geometry.clone();
+          geo.deleteAttribute('skinIndex');
+          geo.deleteAttribute('skinWeight');
+          const beardMat = (beardSrc.material as THREE.MeshStandardMaterial).clone();
+          beardMat.metalness = 0;
+          beardMat.roughness = 0.82;
+          beardMat.normalMap = null;
+          beardMat.color.setHex(style.hair);
+          const mesh = new THREE.Mesh(geo, beardMat);
+          mesh.castShadow = true;
+          mountOnBone(bones.get('Head') ?? model, mesh);
+          this.beardMat = beardMat;
+        }
+      }
     }
-    const hairTop = hairBox.isEmpty() ? head.max.y : hairBox.max.y;
-    const hairCenterZ = hairBox.isEmpty() ? (head.min.z + head.max.z) / 2 : (hairBox.min.z + hairBox.max.z) / 2;
-    const hairHalfW = hairBox.isEmpty() ? (head.max.x - head.min.x) / 2 : (hairBox.max.x - hairBox.min.x) / 2;
-    const hairHalfD = hairBox.isEmpty() ? (head.max.z - head.min.z) / 2 : (hairBox.max.z - hairBox.min.z) / 2;
-    const baseY = browTop + 0.018;
-    const cap = this.buildCap(
-      hairHalfW + 0.01,
-      Math.max(0.092, hairTop + 0.012 - baseY),
-      hairHalfD + 0.013,
-      style.officer === true
-    );
-    cap.position.set(0, baseY, hairCenterZ - 0.003);
-    cap.rotation.x = -0.07;
-    model.add(cap);
-    mountOnBone(bones.get('Head') ?? model, cap);
+
+    // --- cap (optional per character; hides nicely on buns / long hair styles) ---
+    if (style.showCap !== false) {
+      this.capMat = new THREE.MeshStandardMaterial({
+        color: style.cap,
+        roughness: 0.74,
+        metalness: 0,
+        bumpMap: (sharedFabric ??= fabricTexture()),
+        bumpScale: 0.5,
+        side: THREE.DoubleSide,
+      });
+      let browTop = head.min.y + 0.06;
+      for (const sm of skinned) {
+        if (sm === bodyMesh) continue;
+        sm.geometry.computeBoundingBox();
+        browTop = Math.max(browTop, sm.geometry.boundingBox!.max.y);
+      }
+      const hairTop = hairBox.isEmpty() ? head.max.y : Math.min(head.max.y + 0.02, hairBox.max.y);
+      const hairCenterZ = head.isEmpty() ? (hairBox.min.z + hairBox.max.z) / 2 : (head.min.z + head.max.z) / 2;
+      const headHalfW = (head.max.x - head.min.x) / 2;
+      const headHalfD = (head.max.z - head.min.z) / 2;
+      const baseY = browTop + 0.018;
+      const cap = this.buildCap(
+        headHalfW + 0.012,
+        Math.max(0.088, hairTop + 0.012 - baseY),
+        headHalfD + 0.015,
+        style.officer === true
+      );
+      cap.position.set(0, baseY, hairCenterZ - 0.003);
+      cap.rotation.x = -0.07;
+      model.add(cap);
+      mountOnBone(bones.get('Head') ?? model, cap);
+    }
 
     // --- sculpted 3D athletic running sneakers ---
     this.sneakerUpperMat = new THREE.MeshStandardMaterial({
@@ -713,6 +810,8 @@ export class HumanRig {
       model.add(pk.group);
       mountOnBone(bones.get('spine_03') ?? model, pk.group);
       this.pack = pk;
+      this.packBaseQuat.copy(pk.group.quaternion);
+      this.packBasePos.copy(pk.group.position);
     }
 
     // --- animation ---
@@ -889,9 +988,9 @@ export class HumanRig {
     const profile = [
       [1.0, 0.0], [0.99, 0.18], [0.94, 0.42], [0.82, 0.66], [0.62, 0.84], [0.34, 0.96], [0.0, 1.0],
     ].map(([r, y]) => new THREE.Vector2(r, y));
-    const dome = new THREE.Mesh(new THREE.LatheGeometry(profile, 40), this.capMat);
+    const dome = new THREE.Mesh(new THREE.LatheGeometry(profile, 40), this.capMat!);
     dome.scale.set(rx, ry, rz);
-    const band = new THREE.Mesh(new THREE.CylinderGeometry(1, 1, 1, 40, 1, true), this.capMat);
+    const band = new THREE.Mesh(new THREE.CylinderGeometry(1, 1, 1, 40, 1, true), this.capMat!);
     band.scale.set(rx * 1.002, 0.018, rz * 1.002);
     band.position.y = -0.004;
 
@@ -911,7 +1010,7 @@ export class HumanRig {
     }
     p.needsUpdate = true;
     brimGeo.computeVertexNormals();
-    const brim = new THREE.Mesh(brimGeo, this.capMat);
+    const brim = new THREE.Mesh(brimGeo, this.capMat!);
     brim.scale.set(rx * 0.95, 1, rz * 0.92);
     brim.position.set(0, 0.006, rz * 0.68);
     brim.rotation.x = 0.11;
@@ -950,11 +1049,12 @@ export class HumanRig {
       s.material.color.setHex(colors[s.kind]);
       if (s.kind === 'jacket') (s.uniforms.uStripe.value as THREE.Color).setHex(style.stripe);
     }
-    this.capMat.color.setHex(style.cap);
+    this.capMat?.color.setHex(style.cap);
     this.sneakerUpperMat.color.setHex(style.shoes);
     this.sneakerAccentMat.color.setHex(style.officer ? 0x334155 : (style.pack?.color ?? style.cap));
     this.hairMat?.color.setHex(style.hair);
-    this.browMat?.color.setHex(style.hair);
+    this.beardMat?.color.setHex(style.hair);
+    for (const bm of this.browMats) bm.color.setHex(style.hair);
     if (this.pack && style.pack) {
       this.pack.packMat.color.setHex(style.pack.color);
       this.pack.glowMat.color.setHex(style.pack.glow);
@@ -1012,8 +1112,61 @@ export class HumanRig {
     this.currentName = name;
   }
 
+  private updatePackSpring(dt: number): void {
+    if (dt <= 0) return;
+    const step = Math.min(dt, 0.033);
+    const pos = this.root.getWorldPosition(this.tmp2);
+    if (!this.hasPrevRoot) {
+      this.prevRootPos.copy(pos);
+      this.hasPrevRoot = true;
+      return;
+    }
+    const vel = this.tmp3.copy(pos).sub(this.prevRootPos).divideScalar(Math.max(0.001, dt));
+    const accY = THREE.MathUtils.clamp((vel.y - this.prevRootVel.y) / Math.max(0.001, dt), -60, 60);
+    const accX = THREE.MathUtils.clamp((vel.x - this.prevRootVel.x) / Math.max(0.001, dt), -60, 60);
+    this.prevRootPos.copy(pos);
+    this.prevRootVel.copy(vel);
+
+    // Jacket hem billows outward in free fall / on upward snaps and settles when running
+    if (this.jacketU) {
+      this.flareV += (-130 * (this.flare - 0.006) - 9 * this.flareV - accY * 0.0005) * step;
+      this.flare = THREE.MathUtils.clamp(this.flare + this.flareV * step, -0.006, 0.04);
+      this.jacketU.uFlare.value = this.flare;
+    }
+
+    // Hair lags behind head motion with a softer spring than the backpack
+    if (this.hairMesh && this.hairMesh.parent) {
+      this.hairPitchV += (-90 * this.hairPitch - 7 * this.hairPitchV - accY * 0.008) * step;
+      this.hairPitch = THREE.MathUtils.clamp(this.hairPitch + this.hairPitchV * step, -0.22, 0.22);
+      this.hairRollV += (-90 * this.hairRoll - 7 * this.hairRollV + accX * 0.007) * step;
+      this.hairRoll = THREE.MathUtils.clamp(this.hairRoll + this.hairRollV * step, -0.22, 0.22);
+      const hp = this.hairMesh.parent.getWorldQuaternion(this.tmpQ1);
+      const hd = this.tmpQ2.setFromEuler(this.tmpE.set(this.hairPitch, 0, this.hairRoll));
+      const hl = this.tmpQ3.copy(hp).invert().multiply(hd).multiply(hp);
+      this.hairMesh.quaternion.copy(hl).multiply(this.hairBaseQuat);
+    }
+
+    const pk = this.pack;
+    if (!pk || !pk.group.parent) return;
+    // Damped springs driven by inertial acceleration (bag swings opposite to body acceleration)
+    this.packPitchV += (-140 * this.packPitch - 10 * this.packPitchV - accY * 0.012) * step;
+    this.packPitch = THREE.MathUtils.clamp(this.packPitch + this.packPitchV * step, -0.32, 0.32);
+    this.packRollV += (-140 * this.packRoll - 10 * this.packRollV + accX * 0.01) * step;
+    this.packRoll = THREE.MathUtils.clamp(this.packRoll + this.packRollV * step, -0.32, 0.32);
+    this.packBobV += (-220 * this.packBob - 14 * this.packBobV - accY * 0.0009) * step;
+    this.packBob = THREE.MathUtils.clamp(this.packBob + this.packBobV * step, -0.04, 0.04);
+
+    const parentQ = pk.group.parent.getWorldQuaternion(this.tmpQ1);
+    const worldDelta = this.tmpQ2.setFromEuler(this.tmpE.set(this.packPitch, 0, this.packRoll));
+    const localDelta = this.tmpQ3.copy(parentQ).invert().multiply(worldDelta).multiply(parentQ);
+    pk.group.quaternion.copy(localDelta).multiply(this.packBaseQuat);
+    pk.group.position.copy(this.packBasePos);
+    pk.group.position.y += this.packBob;
+  }
+
   update(dt: number): void {
     this.mixer.update(dt);
+    this.updatePackSpring(dt);
     if (!this.onFootfall || !this.footL || !this.footR) return;
     this.root.updateMatrixWorld(true);
     const rootY = this.root.getWorldPosition(this.tmp).y;
@@ -1030,11 +1183,12 @@ export class HumanRig {
   dispose(): void {
     this.mixer.stopAllAction();
     for (const s of this.shells) s.material.dispose();
-    this.capMat.dispose();
+    this.capMat?.dispose();
     this.sneakerUpperMat.dispose();
     this.sneakerAccentMat.dispose();
     this.bodyMat.dispose();
-    this.browMat?.dispose();
+    for (const bm of this.browMats) bm.dispose();
+    this.beardMat?.dispose();
     this.hairMat?.dispose();
   }
 }
