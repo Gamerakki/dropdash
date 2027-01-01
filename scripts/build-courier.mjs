@@ -1,0 +1,171 @@
+// Builds the delivery-courier character assets from Quaternius CC0 packs:
+//   Universal Base Characters [Standard] (Superhero_Male) + Universal Animation Library 1 & 2 [Standard].
+// Output (public/models/courier): courier.glb, hair.glb, anims.glb, LICENSE.txt
+// Run once:  node scripts/build-courier.mjs   (downloads are cached in scripts/.cache/courier)
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import { Document, NodeIO } from '@gltf-transform/core';
+
+const REPO = 'https://raw.githubusercontent.com/NafisRayan/Animate-Rigged-Humanoid-No-Blender/main';
+const BASE = 'Universal Base Characters[Standard]/Universal Base Characters[Standard]';
+const BODY_DIR = `${BASE}/Base Characters/Godot - UE`;
+const HAIR_DIR = `${BASE}/Hairstyles/Rigged to Head Bone/glTF (Godot -Unreal)`;
+const UAL1 = 'Universal Animation Library[Standard]/Universal Animation Library[Standard]/Unreal-Godot/UAL1_Standard.glb';
+const UAL2 = 'Universal Animation Library 2[Standard]/Universal Animation Library 2[Standard]/Unreal-Godot/UAL2_Standard.glb';
+
+const CACHE = path.resolve('scripts/.cache/courier');
+const OUT = path.resolve('public/models/courier');
+fs.mkdirSync(CACHE, { recursive: true });
+fs.mkdirSync(OUT, { recursive: true });
+
+const WANTED_UAL1 = [
+  'Idle_Loop', 'Sprint_Loop', 'Jog_Fwd_Loop', 'Jump_Start', 'Jump_Loop', 'Jump_Land', 'Roll',
+  'Hit_Chest', 'Hit_Head', 'Death01', 'Dance_Loop', 'Crouch_Idle_Loop', 'Walk_Loop',
+];
+const WANTED_UAL2 = ['Slide_Start', 'Slide_Loop', 'Slide_Exit', 'Hit_Knockback', 'NinjaJump_Idle_Loop'];
+
+async function download(rel, dest) {
+  if (fs.existsSync(dest) && fs.statSync(dest).size > 64) return;
+  const url = `${REPO}/${rel.split('/').map(encodeURIComponent).join('/')}`;
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    try {
+      const res = await fetch(url, { signal: AbortSignal.timeout(90000) });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      fs.writeFileSync(dest, Buffer.from(await res.arrayBuffer()));
+      return;
+    } catch (err) {
+      if (attempt === 3) throw new Error(`download failed ${rel}: ${err.message}`);
+    }
+  }
+}
+
+function resize(src, dest, px, format = 'jpeg', quality = 88) {
+  const args = ['-Z', String(px), '-s', 'format', format];
+  if (format === 'jpeg') args.push('-s', 'formatOptions', String(quality));
+  execFileSync('sips', [...args, src, '--out', dest], { stdio: 'ignore' });
+  return fs.readFileSync(dest);
+}
+
+// ---- downloads ----
+const bodyFiles = [
+  'Superhero_Male_FullBody.gltf', 'Superhero_Male_FullBody.bin', 'T_Eye_Brown.png', 'T_Eye_Normal.png',
+  'T_Hair_1_BaseColor.png', 'T_Hair_1_Normal.png', 'T_Superhero_Male_Dark.png',
+  'T_Superhero_Male_Normal.png', 'T_Superhero_Male_Roughness.png',
+];
+for (const f of bodyFiles) await download(`${BODY_DIR}/${f}`, path.join(CACHE, f));
+for (const f of ['Hair_Buzzed.gltf', 'Hair_Buzzed.bin']) await download(`${HAIR_DIR}/${f}`, path.join(CACHE, f));
+await download(UAL1, path.join(CACHE, 'ual1.glb'));
+await download(UAL2, path.join(CACHE, 'ual2.glb'));
+await download(`${BASE}/License_Standard.txt`, path.join(CACHE, 'License_Standard.txt'));
+
+// The body .gltf references some textures as *_png.png; provide those aliases.
+fs.copyFileSync(path.join(CACHE, 'T_Hair_1_Normal.png'), path.join(CACHE, 'T_Hair_1_Normal_png.png'));
+fs.copyFileSync(path.join(CACHE, 'T_Eye_Normal.png'), path.join(CACHE, 'T_Eye_Normal_png.png'));
+if (!fs.existsSync(path.join(CACHE, 'T_Hair_1_BaseColor_png.png'))) {
+  fs.copyFileSync(path.join(CACHE, 'T_Hair_1_BaseColor.png'), path.join(CACHE, 'T_Hair_1_BaseColor_png.png'));
+}
+
+const io = new NodeIO();
+const TMP = path.join(CACHE, 'tmp');
+fs.mkdirSync(TMP, { recursive: true });
+
+// ---- courier.glb (body + eyes + eyebrows, textures shrunk for mobile) ----
+{
+  const doc = await io.read(path.join(CACHE, 'Superhero_Male_FullBody.gltf'));
+  for (const tex of doc.getRoot().listTextures()) {
+    const name = tex.getURI() || tex.getName();
+    const src = path.join(CACHE, path.basename(name).replace(/\.png$/i, '') + '.png');
+    const srcFile = fs.existsSync(src) ? src : path.join(CACHE, `${tex.getName().replace(/\.png$/i, '')}.png`);
+    if (!fs.existsSync(srcFile)) {
+      console.warn('missing texture', name);
+      continue;
+    }
+    const base = path.basename(srcFile, '.png');
+    let buf;
+    let mime = 'image/jpeg';
+    if (/Eye_Brown/.test(base)) {
+      buf = resize(srcFile, path.join(TMP, `${base}.jpg`), 256);
+    } else if (/Normal/.test(base) && /Superhero/.test(base)) {
+      buf = resize(srcFile, path.join(TMP, `${base}.jpg`), 1024, 'jpeg', 92);
+    } else if (/Superhero/.test(base)) {
+      buf = resize(srcFile, path.join(TMP, `${base}.jpg`), 1024, 'jpeg', 90);
+    } else if (/Hair_1_BaseColor/.test(base)) {
+      buf = resize(srcFile, path.join(TMP, `${base}.jpg`), 512);
+    } else {
+      // tiny eye normal / hair normal: shrink hard (hair normal is 4 MB at full size)
+      buf = resize(srcFile, path.join(TMP, `${base}.jpg`), 256, 'jpeg', 90);
+    }
+    tex.setImage(new Uint8Array(buf)).setMimeType(mime).setURI('');
+  }
+  await io.write(path.join(OUT, 'courier.glb'), doc);
+}
+
+// ---- hair.glb ----
+{
+  const doc = await io.read(path.join(CACHE, 'Hair_Buzzed.gltf'));
+  for (const tex of doc.getRoot().listTextures()) {
+    const base = (tex.getURI() || tex.getName()).replace(/\.png$/i, '');
+    const srcFile = path.join(CACHE, `${base}.png`);
+    if (!fs.existsSync(srcFile)) continue;
+    const small = /Normal/.test(base) ? 128 : 512;
+    tex.setImage(new Uint8Array(resize(srcFile, path.join(TMP, `hair_${base}.jpg`), small))).setMimeType('image/jpeg').setURI('');
+  }
+  await io.write(path.join(OUT, 'hair.glb'), doc);
+}
+
+// ---- anims.glb (selected clips from UAL1 + UAL2, no mesh) ----
+// Built as a fresh document: only rotation tracks + the pelvis translation survive. Rotations drive the pose;
+// pelvis translation gives body bounce / slide height. Scale and other translations only encode mannequin bone lengths.
+{
+  const src1 = await io.read(path.join(CACHE, 'ual1.glb'));
+  const src2 = await io.read(path.join(CACHE, 'ual2.glb'));
+  const out = new Document();
+  out.createBuffer();
+  const scene = out.createScene('Scene');
+
+  // Skeleton node hierarchy (names + rest transform) so GLTFLoader can bind tracks by bone name.
+  const nodeMap = new Map();
+  for (const n of src1.getRoot().listNodes()) {
+    nodeMap.set(
+      n.getName(),
+      out.createNode(n.getName()).setTranslation(n.getTranslation()).setRotation(n.getRotation())
+    );
+  }
+  for (const n of src1.getRoot().listNodes()) {
+    for (const child of n.listChildren()) nodeMap.get(n.getName()).addChild(nodeMap.get(child.getName()));
+  }
+  for (const n of src1.getRoot().listNodes()) {
+    if (!n.getParentNode()) scene.addChild(nodeMap.get(n.getName()));
+  }
+
+  const copyClips = (srcDoc, wanted) => {
+    for (const a of srcDoc.getRoot().listAnimations()) {
+      if (!wanted.includes(a.getName())) continue;
+      const anim = out.createAnimation(a.getName());
+      for (const ch of a.listChannels()) {
+        const p = ch.getTargetPath();
+        const nodeName = ch.getTargetNode()?.getName();
+        const target = nodeMap.get(nodeName);
+        if (!target) continue;
+        if (!(p === 'rotation' || (p === 'translation' && nodeName === 'pelvis'))) continue;
+        const s = ch.getSampler();
+        const input = out.createAccessor().setType('SCALAR').setArray(s.getInput().getArray().slice());
+        const output = out.createAccessor().setType(s.getOutput().getType()).setArray(s.getOutput().getArray().slice());
+        const sampler = out.createAnimationSampler().setInput(input).setOutput(output).setInterpolation(s.getInterpolation());
+        const channel = out.createAnimationChannel().setTargetNode(target).setTargetPath(p).setSampler(sampler);
+        anim.addSampler(sampler).addChannel(channel);
+      }
+    }
+  };
+  copyClips(src1, WANTED_UAL1);
+  copyClips(src2, WANTED_UAL2);
+  await io.write(path.join(OUT, 'anims.glb'), out);
+}
+
+fs.writeFileSync(
+  path.join(OUT, 'LICENSE.txt'),
+  'Character, hair and animations: Quaternius "Universal Base Characters" and "Universal Animation Library" (Standard),\nCC0 1.0 Universal (Public Domain). https://quaternius.com\n'
+);
+
+for (const f of fs.readdirSync(OUT)) console.log(f.padEnd(14), (fs.statSync(path.join(OUT, f)).size / 1024).toFixed(0).padStart(6), 'KB');

@@ -1,0 +1,15 @@
+node_modules/
+dist/
+.DS_Store
+scripts/.cache/
+android/keystore/
+android/keystore.properties
+*.jks
+*.keystore
+*.p12
+*.pem
+*.key
+google-services.json
+*service-account*.json
+.env
+.env.*

@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">DropDash</string>
+    <string name="title_activity_main">DropDash</string>
+    <string name="package_name">com.akashdeep.dropdash</string>
+    <string name="custom_url_scheme">com.akashdeep.dropdash</string>
+</resources>
